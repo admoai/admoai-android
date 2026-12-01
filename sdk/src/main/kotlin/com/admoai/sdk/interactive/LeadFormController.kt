@@ -128,6 +128,9 @@ class LeadFormController internal constructor(
     /** The form reached a final state; set before the state is published so a waiting form gets its place first. */
     private var finished = false
 
+    /** Set while a retryable failure frees the hidden place, before the state is published. */
+    private var failingForNow = false
+
     /** The view the app was handed, kept so [view] answers with it for the controller's whole life. */
     private var heldView: View? = null
 
@@ -180,7 +183,8 @@ class LeadFormController internal constructor(
      * the hidden bound. A form that ended has lost its view and frees its place.
      */
     internal val countsAsHiddenPrepared: Boolean
-        get() = !disposed && !finished && loadStarted && !everVisible && !ended
+        get() = !disposed && !finished && !failingForNow && loadStarted && !everVisible &&
+            mutableState.value !is LeadFormState.Failed
 
     /** Where the form is now. */
     val state: StateFlow<LeadFormState> = mutableState.asStateFlow()
@@ -503,7 +507,7 @@ class LeadFormController internal constructor(
         val code = contract.handshakeTimeoutErrorCode
         reloadOnRetry = true
         pendingOpen = false
-        mutableState.value = LeadFormState.Failed(code, BridgeProtocol.retryable(code, true))
+        failForNow(code)
     }
 
     private fun onRendererGone() {
@@ -525,7 +529,19 @@ class LeadFormController internal constructor(
         }
         reloadOnRetry = true
         pendingOpen = false
-        mutableState.value = LeadFormState.Failed(RENDERER_GONE, true)
+        failForNow(RENDERER_GONE)
+    }
+
+    /**
+     * A failure the viewer can retry. A form waiting in it is not a hidden prepared form: its place
+     * goes to the oldest waiting form first, so a queued prewarm never waits behind a failed one.
+     */
+    private fun failForNow(code: String) {
+        pendingOpen = false
+        failingForNow = true
+        registry?.placeFreed()
+        failingForNow = false
+        mutableState.value = LeadFormState.Failed(code, true)
     }
 
     private fun onNavigationBlocked() {
@@ -545,7 +561,7 @@ class LeadFormController internal constructor(
             // the page again in the same view.
             reloadOnRetry = true
             pendingOpen = false
-            mutableState.value = LeadFormState.Failed("temporary_failure", true)
+            failForNow("temporary_failure")
             return
         }
         end(LeadFormState.Failed("form_not_available", false))
@@ -799,8 +815,7 @@ class LeadFormController internal constructor(
             end(LeadFormState.Failed(code, false))
             return
         }
-        pendingOpen = false
-        mutableState.value = LeadFormState.Failed(code, true)
+        failForNow(code)
     }
 
     private fun fail(code: String) {

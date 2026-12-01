@@ -106,3 +106,9 @@ Feature: Lead Generation forms are bounded and never outlive the user they were 
     Given an app that creates a form from an Activity
     When the form builds its secure view
     Then the view is built from the application context, not the Activity
+
+  Scenario: a form that fails for now frees its place for a waiting form
+    Given two hidden prepared forms and a third waiting for a place
+    When one hidden form fails with a failure that can be retried
+    Then the waiting form starts
+    And the failed form can still be retried

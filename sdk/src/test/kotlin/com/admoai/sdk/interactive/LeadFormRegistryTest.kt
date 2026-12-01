@@ -393,4 +393,17 @@ class LeadFormRegistryTest {
         assertEquals(1, received.size)
         assertTrue(received.single() === appContext)
     }
+
+    @Test
+    fun `a form that fails for now frees its place for a waiting form`() {
+        val forms = hiddenForms()
+        val waiting = newForm().also { it.prepare() }
+        assertEquals(LeadFormState.Idle, waiting.state.value)
+        transportOf(forms.first()).gone() // the hidden form's renderer is lost before activation
+        assertEquals(LeadFormState.Failed("renderer_gone", true), forms.first().state.value)
+        assertEquals(LeadFormState.Preparing, waiting.state.value)
+        assertEquals(1, pages.last().transport.loads.size)
+        forms.first().retry()
+        assertEquals(LeadFormState.Preparing, forms.first().state.value)
+    }
 }
