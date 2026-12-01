@@ -73,7 +73,9 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     // Ktor HTTP Client Dependencies
-    implementation(libs.ktor.client.core)
+    // api: SDKConfig.networkClientEngine is a public HttpClientEngine, so an app calling SDKConfig(...)
+    // needs ktor-client-core on its compile classpath.
+    api(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)
