@@ -200,6 +200,10 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
 
     override fun load(url: String) {
         if (destroyed) return
+        // Loading the same address again (a retry) would be a same-document navigation for its
+        // fragment, and nothing would be fetched: a WebView that already loaded something is renewed
+        // first, so every load fetches the form page afresh.
+        if (webView.url != null) renew()
         launchUrl = url
         // A load the SDK asks for (the first one, or a retry after the page failed to arrive)
         // re-arms the one-page-load guard and the load-failure report; the page itself cannot.

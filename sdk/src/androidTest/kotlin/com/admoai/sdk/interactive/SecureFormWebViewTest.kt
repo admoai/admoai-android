@@ -270,4 +270,15 @@ class SecureFormWebViewTest {
         await(2) { transport.load("$launchBase/form.html$fragment") }
         assertTrue(received.contains("hello"))
     }
+
+    @Test
+    @JvmName("scenario_loading_the_form_again_fetches_the_page_again")
+    fun `loading the form again fetches the page again`() {
+        loadForm()
+        val fetched = requests.count { it.contains("/interactive/form.html") }
+        received.clear()
+        await(2) { transport.load("$launchBase/form.html$fragment") }
+        assertTrue(received.contains("hello"))
+        assertEquals(fetched + 1, requests.count { it.contains("/interactive/form.html") })
+    }
 }

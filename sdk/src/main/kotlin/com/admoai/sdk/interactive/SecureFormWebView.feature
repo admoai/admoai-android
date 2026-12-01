@@ -73,3 +73,8 @@ Feature: The form runs in a WebView that only the form's own origin can talk to
     When the view is renewed and the form is loaded again
     Then the app still holds the same view in the same parent
     And the reloaded page reaches the app
+
+  Scenario: loading the form again fetches the page again
+    Given a form view whose page has posted a message
+    When the same launch address is loaded again
+    Then the page is fetched a second time and reaches the app again
