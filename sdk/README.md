@@ -2486,6 +2486,7 @@ object LeadForms : LeadFormHost {
     private val impressed = HashSet<String>()
     private val tapped = HashSet<String>()
     private val clicked = HashSet<String>()
+    private val waitingForScreen = HashSet<String>() // opened forms whose screen was recreated
 
     fun init(application: Application) {
         app = application
@@ -2506,6 +2507,7 @@ object LeadForms : LeadFormHost {
             ?: Admoai.getInstance().createLeadFormController(app, creative, presentation, this)
             ?: return null
         controllers[experience.formInstanceId] = controller
+        waitingForScreen -= experience.formInstanceId
         closeWithScreen(screen, experience.formInstanceId)
         return controller
     }
@@ -2568,14 +2570,28 @@ object LeadForms : LeadFormHost {
         if (controller.state.value != LeadFormState.Submitting) close(controller)
     }
 
-    /** Closes the forms of [screen] when it finishes for good; a rotation keeps them. */
+    /**
+     * Closes the forms of [screen] when it is destroyed. A rotation keeps a form the viewer opened until
+     * a screen claims it again through the same creative (or until a screen finishes for good); a
+     * form never opened is closed either way, since a recreated screen usually shows a new ad.
+     */
     private fun closeWithScreen(screen: ComponentActivity, formInstanceId: String) {
         val forms = screens.getOrPut(screen) {
             mutableSetOf<String>().also { ids ->
                 screen.lifecycle.addObserver(object : DefaultLifecycleObserver {
                     override fun onDestroy(owner: LifecycleOwner) {
-                        if (screen.isChangingConfigurations) return
-                        ids.toList().forEach { id -> controllers[id]?.let { release(it) } }
+                        val rotating = screen.isChangingConfigurations
+                        ids.forEach { id ->
+                            if (rotating && id in tapped) {
+                                waitingForScreen += id
+                            } else {
+                                controllers[id]?.let { release(it) }
+                            }
+                        }
+                        if (!rotating) {
+                            waitingForScreen.toList().forEach { id -> controllers[id]?.let { release(it) } }
+                            waitingForScreen.clear()
+                        }
                     }
                 })
             }
@@ -3294,6 +3310,10 @@ with the same controller, steps, states and tracking. Keep your Journey integrat
 
 **Rotation and configuration changes.** Keep the controller in a place that outlives the Activity:
 an application-scoped holder like `LeadForms`, or a `ViewModel`. Do not keep it in the Activity.
+- Keep the served creative across the rotation too (a `ViewModel`, or saved state): the new screen
+  finds the open form again through the same creative. A screen that requests a new ad each time it
+  is created loses an open inline form on a rotation: `LeadForms` closes forms nobody opened at
+  once, and an opened form nobody claimed again when a screen finishes for good.
 - The controller keeps only the application context. It keeps its `LeadFormHost` until `dispose()`,
   so **the host must outlive Activities and must not be one** (nor capture one): `LeadForms` is an
   application-scoped object for that reason. A host that is an Activity is leaked by a rotation
