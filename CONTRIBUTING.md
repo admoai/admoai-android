@@ -203,3 +203,15 @@ engine (`make sdk-live sdk=android` in adhub). The tests read the vendored file 
 the network.
 
 Thank you for contributing!
+
+## README examples compile
+
+The Kotlin blocks of the "Lead Generation forms" guide in `sdk/README.md` are compiled against `:sdk`
+by the `:readme-snippets` module, in CI and locally:
+
+```bash
+./gradlew :readme-snippets:compileDebugKotlin
+```
+
+A block that starts with `package` is compiled as a whole file; any other block is wrapped; a
+`dependencies { }` block is skipped. If an edit to the guide breaks this task, fix the guide.
