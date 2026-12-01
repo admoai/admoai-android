@@ -309,9 +309,10 @@ class LeadFormRegistryTest {
         tracked(third) { third.prepare() }
         assertEquals(LeadFormState.Idle, third.state.value)
         assertEquals(bound, pages.size)
+        // Showing a hidden form starts the waiting one by itself: no second prepare() is needed.
         makeVisible(forms.first())
-        tracked(third) { third.prepare() }
         assertEquals(LeadFormState.Preparing, third.state.value)
+        assertEquals(bound + 1, pages.size)
         assertEquals(1, pages.last().transport.loads.size)
     }
 

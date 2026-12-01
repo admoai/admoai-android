@@ -102,21 +102,23 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
     }
 
     private fun newWebView(): WebView {
-        val webView = WebView(contextWrapper)
-        useOwnProfile(webView)
-        configure(webView.settings)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
-        webView.webViewClient = object : WebViewClient() {
+        val created = WebView(contextWrapper)
+        useOwnProfile(created)
+        configure(created.settings)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(created, false)
+        // Every callback checks that its WebView is still the current one: a retired WebView never
+        // speaks for the form that replaced it.
+        created.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 // Cancelling a main-frame navigation the page started never reaches onPageStarted, so the
                 // app must be told here (at most once). The SDK's own loadUrl does not come through here.
-                if (request.isForMainFrame) reportBlocked()
+                if (request.isForMainFrame && view === webView) reportBlocked()
                 return true
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 if (request.isForMainFrame && !mainFrameAllowed(request)) {
-                    reportBlockedOnMain()
+                    reportBlockedOnMain(view)
                     return WebResourceResponse(
                         "text/plain",
                         "utf-8",
@@ -131,6 +133,7 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 val launch = launchUrl ?: return
+                if (view !== webView) return
                 if (url == null || url == "about:blank" || MainFrameGuard.sameAddress(url, launch)) return
                 view.stopLoading()
                 reportBlocked()
@@ -142,11 +145,11 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 errorResponse: WebResourceResponse
             ) {
                 val status = errorResponse.statusCode
-                if (request.isForMainFrame && status >= 400) reportLoadFailed(status)
+                if (request.isForMainFrame && status >= 400 && view === webView) reportLoadFailed(status)
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) reportLoadFailed(null)
+                if (request.isForMainFrame && view === webView) reportLoadFailed(null)
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -155,7 +158,7 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 return true
             }
         }
-        webView.webChromeClient = object : WebChromeClient() {
+        created.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(
                 view: WebView,
                 isDialog: Boolean,
@@ -163,14 +166,14 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 resultMsg: android.os.Message
             ): Boolean = false
         }
-        WebViewCompat.addWebMessageListener(webView, BRIDGE_NAME, setOf(launchOrigin)) {
+        WebViewCompat.addWebMessageListener(created, BRIDGE_NAME, setOf(launchOrigin)) {
                 view,
                 message,
                 sourceOrigin,
                 isMainFrame,
                 proxy
             ->
-            if (view === this.webView &&
+            if (view === webView &&
                 isMainFrame &&
                 normalize(sourceOrigin.toString()) == normalize(launchOrigin) &&
                 message.type == WebMessageCompat.TYPE_STRING
@@ -181,7 +184,7 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 }
             }
         }
-        return webView
+        return created
     }
 
     private fun retire(old: WebView) {
@@ -245,8 +248,9 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
         return MainFrameGuard.allow(request.method.orEmpty(), request.url.toString(), launch, already)
     }
 
-    private fun reportBlockedOnMain() {
-        Handler(Looper.getMainLooper()).post { reportBlocked() }
+    /** Reports a refused navigation of [source] on the main thread, only if it is still the current WebView. */
+    private fun reportBlockedOnMain(source: WebView) {
+        Handler(Looper.getMainLooper()).post { if (source === webView) reportBlocked() }
     }
 
     /** At most once per view, never after [destroy]. Main thread. */

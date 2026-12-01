@@ -25,6 +25,14 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
     fun isCurrent(generation: Long): Boolean = synchronized(controllers) { generation == this.generation }
 
     /**
+     * Runs [block] only while [generation] is current, under the same lock [invalidateAll] takes, so
+     * a user change cannot land between the check and what [block] releases. Returns null when stale.
+     */
+    fun <T> whileCurrent(generation: Long, block: () -> T): T? = synchronized(controllers) {
+        if (generation == this.generation) block() else null
+    }
+
+    /**
      * Keeps [controller] and returns true only when it was created under the current [generation];
      * otherwise returns false and keeps nothing: the caller disposes it.
      */

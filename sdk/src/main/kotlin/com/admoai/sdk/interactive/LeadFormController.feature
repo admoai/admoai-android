@@ -304,3 +304,24 @@ Feature: An app prepares and opens a Lead Generation form through one controller
     When the form reports its opening
     Then the event is tried three times, waiting one then two seconds
     And an event the server refuses is not tried again
+
+  Scenario: a page that becomes ready after its deadline is followed
+    Given a controller whose page did not report ready in time
+    When the page reports ready and prepared after all
+    Then the controller is prepared without a retry
+
+  Scenario: a page that restarts after a failed preparation keeps the viewer's tap
+    Given a controller the viewer tapped whose preparation failed with a failure that can be retried
+    When the page starts again and reports it is prepared
+    Then the form is activated without another tap
+
+  Scenario: the form keeps handing out the same view after it ended
+    Given a controller whose view the app holds
+    When the form ends for good
+    Then the controller still hands out that same view until it is disposed
+
+  Scenario: a website click reported before its link is counted once the link is handed over
+    Given a submitted controller
+    When the form reports the website click before it asks to open the website
+    Then nothing is counted until the link is handed to the app
+    And then the website click is counted once

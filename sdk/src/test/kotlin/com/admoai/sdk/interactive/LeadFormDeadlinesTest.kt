@@ -76,17 +76,22 @@ class LeadFormDeadlinesTest {
 
     @Test
     fun `without the server's time the device clock decides`() {
+        // Without a readable Date header, the time left is read on the device clock at arrival, and
+        // still put on the monotonic clock, so changing the device clock afterwards changes nothing.
+        val deviceNow = serverNow + 60_000L // a device a minute ahead
         val none = descriptor()
         val unreadable = descriptor()
         val blank = descriptor()
         val noClock = descriptor()
-        LeadFormDeadlines.stamp(response(none), null) { 5_000L }
-        LeadFormDeadlines.stamp(response(unreadable), "yesterday") { 5_000L }
-        LeadFormDeadlines.stamp(response(blank), "  ") { 5_000L }
+        LeadFormDeadlines.stamp(response(none), null, deviceNow = { deviceNow }) { 5_000L }
+        LeadFormDeadlines.stamp(response(unreadable), "yesterday", deviceNow = { deviceNow }) { 5_000L }
+        LeadFormDeadlines.stamp(response(blank), "  ", deviceNow = { deviceNow }) { 5_000L }
         LeadFormDeadlines.stamp(response(noClock), dateHeader) { null }
-        assertNull(none.deadlineElapsedRealtimeMillis)
-        assertNull(unreadable.deadlineElapsedRealtimeMillis)
-        assertNull(blank.deadlineElapsedRealtimeMillis)
+        val expected = 5_000L + fifteenMinutes - 60_000L
+        assertEquals(expected, none.deadlineElapsedRealtimeMillis)
+        assertEquals(expected, unreadable.deadlineElapsedRealtimeMillis)
+        assertEquals(expected, blank.deadlineElapsedRealtimeMillis)
+        // Only without a monotonic clock is nothing stamped.
         assertNull(noClock.deadlineElapsedRealtimeMillis)
     }
 

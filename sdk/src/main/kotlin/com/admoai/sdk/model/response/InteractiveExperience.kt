@@ -19,9 +19,10 @@ sealed class InteractiveExperience {
     ) : InteractiveExperience() {
         /**
          * The deadline on the monotonic clock (`SystemClock.elapsedRealtime`), stamped when the
-         * decision response was received: the time left by the server's own clock (its `Date`
-         * header) added to the moment of arrival. Null when the response carried no `Date`
-         * header; then [expiresAtEpochMillis] is judged against the device clock.
+         * decision response was received: the time left (by the server's `Date` header, or by the
+         * device clock at arrival when there is none) added to the moment of arrival. Null only
+         * when no monotonic clock was available; then [expiresAtEpochMillis] is judged against
+         * the device clock.
          */
         @Volatile
         internal var deadlineElapsedRealtimeMillis: Long? = null

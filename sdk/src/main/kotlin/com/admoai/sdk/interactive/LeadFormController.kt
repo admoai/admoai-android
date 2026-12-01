@@ -124,6 +124,15 @@ class LeadFormController internal constructor(
 
     /** The form ended and its surface was destroyed: no new one is ever created for it. */
     private var transportReleased = false
+
+    /** The form reached a final state; set before the state is published so a waiting form gets its place first. */
+    private var finished = false
+
+    /** The view the app was handed, kept so [view] answers with it for the controller's whole life. */
+    private var heldView: View? = null
+
+    /** The page reported the Website click before the Website link was handed to the app. */
+    private var websiteClickPending = false
     private var fallbackView: View? = null
 
     /** The viewer tapped (the app called [open]); kept across retries until the form is activated. */
@@ -141,7 +150,6 @@ class LeadFormController internal constructor(
 
     /** The next [retry] loads the page again (it never arrived, a deadline passed, or its renderer is gone). */
     private var reloadOnRetry = false
-    private var renewOnRetry = false
     private var loadStarted = false
     private var everVisible = false
 
@@ -172,7 +180,7 @@ class LeadFormController internal constructor(
      * the hidden bound. A form that ended has lost its view and frees its place.
      */
     internal val countsAsHiddenPrepared: Boolean
-        get() = !disposed && loadStarted && !everVisible && !ended
+        get() = !disposed && !finished && loadStarted && !everVisible && !ended
 
     /** Where the form is now. */
     val state: StateFlow<LeadFormState> = mutableState.asStateFlow()
@@ -187,7 +195,11 @@ class LeadFormController internal constructor(
      */
     fun view(): View {
         check(!disposed) { "The controller was disposed" }
-        ensureTransport()?.view?.let { return it }
+        heldView?.let { return it }
+        ensureTransport()?.view?.let {
+            heldView = it
+            return it
+        }
         fallbackView?.let { return it }
         val blank = blankView?.invoke() ?: throw IllegalStateException("The form has no view")
         fallbackView = blank
@@ -360,8 +372,10 @@ class LeadFormController internal constructor(
         transport = null
         host = null
         transportFactory = null
-        mutableState.value = LeadFormState.Disposed
+        heldView = null
+        // Free the place first: the oldest waiting form gets it before a collector can prepare another.
         registry?.placeFreed()
+        mutableState.value = LeadFormState.Disposed
     }
 
     override fun toString(): String =
@@ -385,11 +399,13 @@ class LeadFormController internal constructor(
         disarm()
         isWaitingToPrepare = false
         pendingOpen = false
-        mutableState.value = state
+        finished = true
         transport?.let { release(it) }
         transport = null
         transportReleased = true
+        // Free the place first: the oldest waiting form gets it before a collector can prepare another.
         registry?.placeFreed()
+        mutableState.value = state
     }
 
     private fun release(t: BridgeTransport) {
@@ -424,6 +440,7 @@ class LeadFormController internal constructor(
         t.setOnNavigationBlocked { onNavigationBlocked() }
         t.setOnLoadFailed { status -> onLoadFailed(status) }
         transport = t
+        if (heldView == null) heldView = t.view
         return t
     }
 
@@ -436,16 +453,6 @@ class LeadFormController internal constructor(
     private fun reload() {
         val t = transport ?: return
         reloadOnRetry = false
-        if (renewOnRetry) {
-            renewOnRetry = false
-            try {
-                t.renew()
-            } catch (e: Throwable) {
-                log("Lead form surface could not be renewed: ${e.javaClass.simpleName}")
-                end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
-                return
-            }
-        }
         // A fresh page: a fresh bridge session, and nothing of the previous page's handshake counts.
         session = BridgeSession(descriptor.formInstanceId, channel)
         bridgeReadyCount = 0
@@ -507,10 +514,16 @@ class LeadFormController internal constructor(
             end(LeadFormState.Failed(RENDERER_GONE, false))
             return
         }
-        // Before activation nothing was lost: a retry loads the form again in a fresh WebView, in
-        // the same view, and a tap already made is kept.
+        // Before activation nothing was lost. The dead WebView is retired at once and a fresh one
+        // takes its place in the same view; a retry loads the form in it, and a tap already made is kept.
+        try {
+            transport?.renew()
+        } catch (e: Throwable) {
+            log("Lead form surface could not be renewed: ${e.javaClass.simpleName}")
+            end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
+            return
+        }
         reloadOnRetry = true
-        renewOnRetry = true
         pendingOpen = false
         mutableState.value = LeadFormState.Failed(RENDERER_GONE, true)
     }
@@ -601,9 +614,13 @@ class LeadFormController internal constructor(
             end(LeadFormState.Failed("reloaded", false))
             return
         }
-        if (bridgeReadyCount > 1) {
-            // The page reloaded before activation and lost its state: start the preparation over.
-            if (mutableState.value == LeadFormState.Activating) pendingOpen = true
+        val current = mutableState.value
+        val lateAfterDeadline = current is LeadFormState.Failed && current.retryable && reloadOnRetry
+        if (bridgeReadyCount > 1 || lateAfterDeadline) {
+            // The page reloaded before activation, or became ready after its deadline passed: start the
+            // preparation over in this page, keeping a tap the viewer already made.
+            reloadOnRetry = false
+            pendingOpen = openRequested
             activateSent = false
             mutableState.value = LeadFormState.Preparing
             // A collector may dispose (or otherwise move) the controller inline on `Preparing`.
@@ -652,7 +669,11 @@ class LeadFormController internal constructor(
         val recovering = s is LeadFormState.Failed && s.retryable && activateSent && !reloadOnRetry
         if (s != LeadFormState.Activating && !recovering) return
         disarm()
-        if (recovering) mutableState.value = LeadFormState.Activating
+        if (recovering) {
+            mutableState.value = LeadFormState.Activating
+            // A collector may dispose the controller inline on `Activating`: then nothing more happens.
+            if (disposed || mutableState.value != LeadFormState.Activating) return
+        }
         activatedReceived = true
         requested = payload.getValue("requestedAttributeKeys").jsonArray
             .mapNotNull { StandardAttributeKey.fromWireName((it as JsonPrimitive).content) }
@@ -710,8 +731,17 @@ class LeadFormController internal constructor(
         if (mutableState.value != LeadFormState.Activating) return
         // An answer past the deadline counts as no answer, even when the timeout task has not run yet.
         val answer = if (clock() > lookupDeadline) null else values
-        val prefilled =
-            send("prefill", buildJsonObject { put("values", LeadFormPrefill.values(answer, requested, contract)) })
+        val message = buildJsonObject { put("values", LeadFormPrefill.values(answer, requested, contract)) }
+        // Checked and sent under the registry's lock: a user change on another thread cannot land
+        // between the check and the send, so nothing of the previous user ever reaches the page.
+        val prefilled = if (registry == null) {
+            send("prefill", message)
+        } else {
+            registry.whileCurrent(generation) { send("prefill", message) } ?: run {
+                dispose()
+                return
+            }
+        }
         // Without the prefill the page has nothing to answer: a failed send ends the form, as a failed initialize does.
         if (prefilled) arm(contract.prefillAppliedTimeoutMs) else end(LeadFormState.Failed(BRIDGE_ERROR, false))
     }
@@ -720,8 +750,9 @@ class LeadFormController internal constructor(
         val name = payload.string("name")
         val url = events[name] ?: return
         if (name == WEBSITE_CTA_CLICK && !websiteLinkHanded) {
-            // The Website click is counted only when the Website link was handed to the app.
-            log("Lead form Website click not reported: no Website link was handed to the app")
+            // The Website click is counted only when the Website link is handed to the app. A click the
+            // page reports first waits for that hand-off; with no hand-off it is never reported.
+            websiteClickPending = true
             return
         }
         if (!fired.add(name)) return
@@ -742,9 +773,10 @@ class LeadFormController internal constructor(
             visibleOnWire = true
             val first = !everVisible
             everVisible = true
-            mutableState.value = LeadFormState.Visible
-            // A form on screen no longer counts as hidden: a form waiting to prepare may start.
+            // A form on screen no longer counts as hidden: the oldest waiting form gets the place before
+            // a collector of `Visible` can prepare another one.
             if (first) registry?.placeFreed()
+            mutableState.value = LeadFormState.Visible
         }
     }
 
@@ -785,8 +817,15 @@ class LeadFormController internal constructor(
         val purpose = ExternalLinkPurpose.entries.firstOrNull { it.wire == payload.string("purpose") } ?: return
         if (purpose == ExternalLinkPurpose.WEBSITE_CTA && !submittedReceived) return
         val target = host ?: return
-        if (purpose == ExternalLinkPurpose.WEBSITE_CTA) websiteLinkHanded = true
-        target.onOpenExternalLink(this, purpose, payload.string("url"))
+        val url = payload.string("url")
+        if (purpose == ExternalLinkPurpose.WEBSITE_CTA) {
+            websiteLinkHanded = true
+            if (websiteClickPending) {
+                websiteClickPending = false
+                events[WEBSITE_CTA_CLICK]?.let { if (fired.add(WEBSITE_CTA_CLICK)) fireTracking(it) }
+            }
+        }
+        target.onOpenExternalLink(this, purpose, url)
     }
 
     private fun JsonObject.string(key: String): String = (getValue(key) as JsonPrimitive).content

@@ -1191,10 +1191,17 @@ class LeadFormControllerTest {
         sdk.fireFormEvent(failing)
         runCurrent()
         coVerify(exactly = 1) { api.fireTrackingUrl(failing) }
-        advanceTimeBy(1_000)
+        // The second attempt waits the full second, the third two more seconds.
+        advanceTimeBy(999)
+        runCurrent()
+        coVerify(exactly = 1) { api.fireTrackingUrl(failing) }
+        advanceTimeBy(1)
         runCurrent()
         coVerify(exactly = 2) { api.fireTrackingUrl(failing) }
-        advanceTimeBy(2_000)
+        advanceTimeBy(1_999)
+        runCurrent()
+        coVerify(exactly = 2) { api.fireTrackingUrl(failing) }
+        advanceTimeBy(1)
         runCurrent()
         coVerify(exactly = 3) { api.fireTrackingUrl(failing) }
         advanceUntilIdle()
@@ -1206,5 +1213,60 @@ class LeadFormControllerTest {
         sdk.fireFormEvent(refused)
         advanceUntilIdle()
         coVerify(exactly = 1) { api.fireTrackingUrl(refused) }
+    }
+
+    @Test
+    fun `a page that becomes ready after its deadline is followed`() {
+        val c = controller()
+        c.prepare()
+        scheduler.advance(BridgeContract.bridgeReadyTimeoutMs)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+        page("bridge-ready")
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        page("prepared")
+        assertEquals(LeadFormState.Prepared, c.state.value)
+        assertEquals(1, transport.loads.size) // no reload was needed
+    }
+
+    @Test
+    fun `a page that restarts after a failed preparation keeps the viewer's tap`() {
+        val c = controller()
+        c.prepare()
+        page("bridge-ready")
+        c.open() // the viewer tapped while the form was preparing
+        page("prepare-failed")
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+        page("bridge-ready") // the page started again by itself
+        page("prepared")
+        assertEquals(LeadFormState.Activating, c.state.value)
+        assertEquals(1, sentOf("activate").size)
+    }
+
+    @Test
+    fun `the form keeps handing out the same view after it ended`() {
+        val c = controller()
+        val held = c.view()
+        c.prepare()
+        page("bridge-ready")
+        page("fatal-error")
+        assertTrue(LeadFormState.Disposed != c.state.value && c.state.value is LeadFormState.Failed)
+        assertSame(held, c.view())
+        assertEquals(1, factoryCalls)
+    }
+
+    @Test
+    fun `a website click reported before its link is counted once the link is handed over`() {
+        val c = controller()
+        visible(c)
+        page("submitting")
+        page("submitted")
+        val websiteClick = LeadFormFixtures.eventUrl("website_cta_click")
+        pageRaw(event("website_cta_click"))
+        assertFalse(websiteClick in fired)
+        pageRaw(websiteRequest())
+        assertEquals(listOf(ExternalLinkPurpose.WEBSITE_CTA), host.links.map { it.first })
+        assertEquals(1, fired.count { it == websiteClick })
+        pageRaw(event("website_cta_click"))
+        assertEquals(1, fired.count { it == websiteClick })
     }
 }

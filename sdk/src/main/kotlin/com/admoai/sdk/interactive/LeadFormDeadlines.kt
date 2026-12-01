@@ -12,18 +12,24 @@ import java.util.TimeZone
  * arrives, so a device clock set wrong neither expires a fresh form nor keeps an old one open.
  *
  * The time left is measured on the server's own clock: `expiresAt` minus the response's `Date`
- * header. It is added to the monotonic time of arrival. Without a readable `Date` header, or without
- * a monotonic clock, nothing is stamped and the controller judges `expiresAt` against the device
- * clock, as before. The page's own `expired` answer still wins either way.
+ * header. Without a readable `Date` header it is measured on the device clock at arrival. Either way
+ * it is added to the monotonic time of arrival, so changing the device clock afterwards changes
+ * nothing. Only without a monotonic clock is nothing stamped (the controller then judges
+ * `expiresAt` against the device clock). The page's own `expired` answer still wins either way.
  */
 internal object LeadFormDeadlines {
-    fun stamp(response: DecisionResponse, dateHeader: String?, elapsedRealtime: () -> Long?) {
+    fun stamp(
+        response: DecisionResponse,
+        dateHeader: String?,
+        deviceNow: () -> Long = System::currentTimeMillis,
+        elapsedRealtime: () -> Long?
+    ) {
         val descriptors = response.data.orEmpty()
             .flatMap { it.creatives }
             .mapNotNull { it.interactiveExperience as? InteractiveExperience.LeadGeneration }
         if (descriptors.isEmpty()) return
-        val serverNow = parseHttpDate(dateHeader) ?: return
         val arrival = elapsedRealtime() ?: return
+        val serverNow = parseHttpDate(dateHeader) ?: deviceNow()
         descriptors.forEach { it.deadlineElapsedRealtimeMillis = arrival + (it.expiresAtEpochMillis - serverNow) }
     }
 

@@ -21,9 +21,10 @@ Feature: A form's deadline follows the server's clock, not the device's
     Then the form's deadline is the same
 
   Scenario: without the server's time the device clock decides
-    Given a response without a Date header, or with one that cannot be read, or on a device without a monotonic clock
+    Given a response without a Date header, or with one that cannot be read
     When the SDK receives it
-    Then no deadline is set and the expiry is judged on the device clock
+    Then the time left is read on the device clock at arrival and the deadline is still set on the monotonic clock
+    And only on a device without a monotonic clock is no deadline set
 
   Scenario: a response without a Lead Generation form is left as it is
     Given a decision response whose creatives carry no Lead Generation form
