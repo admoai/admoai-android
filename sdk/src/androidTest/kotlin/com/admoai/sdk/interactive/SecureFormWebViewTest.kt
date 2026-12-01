@@ -239,6 +239,10 @@ class SecureFormWebViewTest {
             assertFalse(s.javaScriptCanOpenWindowsAutomatically)
             assertEquals(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW, s.mixedContentMode)
             assertTrue(s.javaScriptEnabled)
+            // The text selection toolbar offers no Share, Web search or text processing (Translate).
+            val leaving = android.webkit.WebSettings.MENU_ITEM_SHARE or
+                android.webkit.WebSettings.MENU_ITEM_WEB_SEARCH or android.webkit.WebSettings.MENU_ITEM_PROCESS_TEXT
+            assertEquals(leaving, s.disabledActionModeMenuItems and leaving)
         }
     }
 
@@ -288,5 +292,26 @@ class SecureFormWebViewTest {
         loadForm()
         await { transport.send("prompts") }
         assertEquals("prompts:camera=denied,geo=denied,confirm=false,prompt=null", received.last())
+    }
+
+    @Test
+    @JvmName("scenario_a_form_shown_in_a_screen_cannot_raise_a_dialog_or_a_permission_prompt")
+    fun `a form shown in a screen cannot raise a dialog or a permission prompt`() {
+        val scenario = androidx.test.core.app.ActivityScenario.launch(FormHostActivity::class.java)
+        try {
+            createView()
+            // Attached to a real, resumed screen: without the SDK's answers the page's alert would
+            // open a system dialog and block the page.
+            scenario.onActivity { activity ->
+                parent.removeView(transport.view)
+                activity.setContentView(transport.view)
+            }
+            await(2) { transport.load("$launchBase/form.html$fragment") }
+            await { transport.send("prompts") }
+            assertEquals("prompts:camera=denied,geo=denied,confirm=false,prompt=null", received.last())
+        } finally {
+            onMain { (transport.view.parent as? android.view.ViewGroup)?.removeView(transport.view) }
+            scenario.close()
+        }
     }
 }

@@ -123,6 +123,8 @@ class LeadFormController internal constructor(
     private val elapsedRealtime: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     /** Told when the device proved it cannot create the form's WebView, so requests stop declaring support. */
     private val onSurfaceUnavailable: () -> Unit = {},
+    /** Whether the caller is on the main thread (a WebView created elsewhere throws by design). */
+    private val isMainThread: () -> Boolean = ::onMainThread,
     /** Whether the app is in the foreground: the form's deadlines count only foreground time. */
     private val foreground: LeadFormForeground = AlwaysForeground
 ) {
@@ -282,7 +284,7 @@ class LeadFormController internal constructor(
                 return
             }
 
-            is LeadFormState.Failed -> if (s.retryable && expired()) {
+            is LeadFormState.Failed -> if (s.retryable && !visibleTimedOut && expired()) {
                 expire()
                 return
             }
@@ -361,7 +363,8 @@ class LeadFormController internal constructor(
             visibleTimedOut = false
             mutableState.value = LeadFormState.ReadyToShow
             if (mutableState.value != LeadFormState.ReadyToShow) return
-            if (visibleRequested) becomeVisible() else arm(VISIBLE_TIMEOUT_MS, emptySet(), visible = true)
+            if (visibleRequested) becomeVisible()
+            if (mutableState.value == LeadFormState.ReadyToShow) arm(VISIBLE_TIMEOUT_MS, emptySet(), visible = true)
             return
         }
         if (expired()) {
@@ -467,10 +470,8 @@ class LeadFormController internal constructor(
         val t = try {
             transportFactory?.invoke() ?: return null
         } catch (e: Throwable) {
-            log("Lead form surface could not be created: ${e.javaClass.simpleName}")
             surfaceUnavailable = true
-            onSurfaceUnavailable()
-            end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
+            surfaceFailed(e)
             return null
         }
         t.setOnMessage { text -> onMessage(text) }
@@ -483,6 +484,22 @@ class LeadFormController internal constructor(
     }
 
     /**
+     * The form's WebView could not be created. On the main thread that is the device (its WebView is
+     * missing, disabled or updating): the SDK is told, so requests stop declaring support. Off the
+     * main thread it is the app's mistake (a WebView must be created on the main thread): this form
+     * ends, and nothing else changes.
+     */
+    private fun surfaceFailed(e: Throwable) {
+        val mainThread = isMainThread()
+        log(
+            "Lead form surface could not be created: ${e.javaClass.simpleName}" +
+                if (mainThread) "" else " (called off the main thread)"
+        )
+        if (mainThread) onSurfaceUnavailable()
+        end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
+    }
+
+    /**
      * Loads the form page. A load renews a WebView that already loaded something, which can fail
      * like a first creation (a WebView provider missing or updating): the form then ends instead of
      * throwing into the app or staying `Preparing` with no deadline.
@@ -492,9 +509,7 @@ class LeadFormController internal constructor(
         try {
             t.load(launchUrlWithIdentity())
         } catch (e: Throwable) {
-            log("Lead form surface could not be created: ${e.javaClass.simpleName}")
-            onSurfaceUnavailable()
-            end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
+            surfaceFailed(e)
         }
     }
 
@@ -540,6 +555,8 @@ class LeadFormController internal constructor(
      */
     private fun arm(timeoutMs: Long, ends: Set<String>, visible: Boolean = false) {
         disarm()
+        // A collector may have disposed the controller inline on the state published just before.
+        if (disposed || finished) return
         deadlineArmed = true
         deadlineLeft = timeoutMs
         awaiting = ends
@@ -612,8 +629,7 @@ class LeadFormController internal constructor(
         try {
             transport?.renew()
         } catch (e: Throwable) {
-            log("Lead form surface could not be renewed: ${e.javaClass.simpleName}")
-            end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
+            surfaceFailed(e)
             return
         }
         reloadOnRetry = true
@@ -891,7 +907,9 @@ class LeadFormController internal constructor(
         if (mutableState.value != LeadFormState.ReadyToShow) return
         // A collector may already have shown the form inline on `ReadyToShow`: one signal, one notification.
         // Otherwise the app has a bounded time to show it.
-        if (visibleRequested) becomeVisible() else arm(VISIBLE_TIMEOUT_MS, emptySet(), visible = true)
+        if (visibleRequested) becomeVisible()
+        // Bounded either way: also when the visibility could not be told to the form.
+        if (mutableState.value == LeadFormState.ReadyToShow) arm(VISIBLE_TIMEOUT_MS, emptySet(), visible = true)
     }
 
     private fun becomeVisible() {
@@ -977,9 +995,6 @@ class LeadFormController internal constructor(
     private companion object {
         val EMPTY = JsonObject(emptyMap())
 
-        /** How long a ready form may wait for the app to show it, in foreground time. The same in every Admoai SDK. */
-        const val VISIBLE_TIMEOUT_MS = 30_000L
-
         val PREPARED_ENDS = setOf("prepared", "prepare_failed")
         val ACTIVATED_ENDS = setOf("activated", "prepare_failed")
 
@@ -995,3 +1010,12 @@ private const val RENDERER_GONE = "renderer_gone"
 private const val BRIDGE_ERROR = "bridge_error"
 
 private const val WEBSITE_CTA_CLICK = "website_cta_click"
+
+/** How long a ready form may wait for the app to show it, in foreground time. The same in every Admoai SDK. */
+private const val VISIBLE_TIMEOUT_MS = 30_000L
+
+private fun onMainThread(): Boolean = try {
+    Looper.myLooper() == Looper.getMainLooper()
+} catch (_: Throwable) {
+    true // no Android runtime (a JVM test): nothing to tell apart
+}

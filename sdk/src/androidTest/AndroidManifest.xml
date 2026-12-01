@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- A plain screen the device tests attach the form view to, as an app would. -->
+        <activity
+            android:name="com.admoai.sdk.interactive.FormHostActivity"
+            android:exported="false" />
+    </application>
+</manifest>

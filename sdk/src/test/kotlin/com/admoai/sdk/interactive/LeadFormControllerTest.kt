@@ -5,6 +5,7 @@ package com.admoai.sdk.interactive
 import android.content.Context
 import android.view.View
 import com.admoai.sdk.Admoai
+import com.admoai.sdk.Admoai.LogLevel
 import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.exception.AdMoaiNetworkException
 import com.admoai.sdk.model.response.Creative
@@ -1406,5 +1407,96 @@ class LeadFormControllerTest {
         assertEquals(1, gaveUp)
         scheduler.advance(BridgeContract.bridgeReadyTimeoutMs * 2)
         assertEquals(LeadFormState.Failed("surface_unavailable", false), c.state.value)
+    }
+
+    @Test
+    fun `a controller from the SDK counts only foreground time`() {
+        optedInSdk()
+        val sdk = Admoai.getInstance()
+        val fg = FakeForeground()
+        sdk.leadFormForeground = fg
+        sdk.leadFormScheduler = scheduler
+        sdk.leadFormTransportFactory = { _, _ -> transport }
+        fg.set(false)
+        val c = sdk.createLeadFormController(
+            mockk(relaxed = true),
+            creative(descriptor(System.currentTimeMillis() + 60_000)),
+            LeadFormPresentation.INLINE,
+            host
+        )!!
+        c.prepare()
+        scheduler.advance(BridgeContract.bridgeReadyTimeoutMs * 3)
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        fg.set(true)
+        scheduler.advance(BridgeContract.bridgeReadyTimeoutMs)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+    }
+
+    @Test
+    fun `a device that cannot create the form view turns Lead Generation off and says so`() {
+        optedInSdk()
+        val sdk = Admoai.getInstance()
+        val warnings = mutableListOf<String>()
+        sdk.logSink = { message, level, _ -> if (level == LogLevel.WARNING) warnings += message }
+        sdk.leadFormScheduler = scheduler
+        sdk.leadFormTransportFactory = { _, _ -> throw RuntimeException("WebView provider missing") }
+        val usable = creative(descriptor(System.currentTimeMillis() + 60_000))
+        val c = sdk.createLeadFormController(mockk(relaxed = true), usable, LeadFormPresentation.INLINE, host)!!
+        assertTrue(sdk.interactiveExperiencesEnabled)
+        val before = sdk.getHttpRequestData(sdk.createRequestBuilder().addPlacement("p").build()).body.orEmpty()
+        assertTrue(before.contains("interactiveExperience"))
+        c.prepare()
+        assertEquals(LeadFormState.Failed("surface_unavailable", false), c.state.value)
+        assertEquals(1, warnings.count { it.contains("off until the app restarts") })
+        assertFalse(sdk.interactiveExperiencesEnabled)
+        assertNull(sdk.createLeadFormController(mockk(relaxed = true), usable, LeadFormPresentation.INLINE, host))
+        val body = sdk.getHttpRequestData(sdk.createRequestBuilder().addPlacement("p").build()).body.orEmpty()
+        assertFalse(body.contains("interactiveExperience"))
+    }
+
+    @Test
+    fun `a form view created off the main thread ends only that form`() {
+        var marked = 0
+        val c = LeadFormController(
+            descriptor = descriptor(),
+            presentation = LeadFormPresentation.INLINE,
+            host = host,
+            transportFactory = { throw IllegalStateException("WebView must be created on the main thread") },
+            clock = { now },
+            channel = channel,
+            valueProvider = emptyProvider(),
+            scheduler = scheduler,
+            onSurfaceUnavailable = { marked++ },
+            isMainThread = { false }
+        )
+        c.prepare()
+        assertEquals(LeadFormState.Failed("surface_unavailable", false), c.state.value)
+        assertEquals(0, marked)
+    }
+
+    @Test
+    fun `a ready form whose visibility cannot be told to it is still bounded`() {
+        val c = controller()
+        prepared(c)
+        c.open()
+        c.setVisible(true)
+        transport.failSendOf = "became_visible"
+        page("activated")
+        page("prefill-applied")
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+        scheduler.advance(30_000)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+    }
+
+    @Test
+    fun `a tap on a ready form that timed out unseen shows it, even after the preparation deadline`() {
+        val c = controller()
+        readyToShow(c)
+        scheduler.advance(30_000)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+        now = expiresAt + 1
+        c.open()
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+        assertEquals(1, transport.loads.size)
     }
 }

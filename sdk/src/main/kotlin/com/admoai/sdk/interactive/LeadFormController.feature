@@ -362,3 +362,30 @@ Feature: An app prepares and opens a Lead Generation form through one controller
     Given a controller whose page failed to load for now
     When the retry cannot create a fresh form view
     Then the controller failed with an unavailable surface that cannot be retried, without throwing
+
+  Scenario: a controller from the SDK counts only foreground time
+    Given an opted-in SDK whose app goes to the background
+    When the SDK hands out a controller that prepares its form
+    Then its deadline does not run while the app is away
+
+  Scenario: a device that cannot create the form view turns Lead Generation off and says so
+    Given an opted-in SDK on a device whose WebView cannot be created on the main thread
+    When a controller prepares its form
+    Then the form ends with an unavailable surface
+    And the SDK warns once that Lead Generation forms are off until the app restarts
+    And requests stop declaring support and no further controller is handed out
+
+  Scenario: a form view created off the main thread ends only that form
+    Given a controller prepared off the main thread, where a WebView cannot be created
+    Then that form ends with an unavailable surface
+    And the device is not marked as unable to host forms
+
+  Scenario: a ready form whose visibility cannot be told to it is still bounded
+    Given a controller the app reported on screen, whose transport cannot send the visibility
+    When the form is ready
+    Then the controller fails for now after 30 seconds instead of staying ready for ever
+
+  Scenario: a tap on a ready form that timed out unseen shows it, even after the preparation deadline
+    Given a ready form that the app did not show within 30 seconds
+    When the viewer taps it after the 15-minute preparation deadline
+    Then the same form is shown again, as a retry would

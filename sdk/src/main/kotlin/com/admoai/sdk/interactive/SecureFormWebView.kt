@@ -352,6 +352,9 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
         settings.setSupportMultipleWindows(false)
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setGeolocationEnabled(false)
+        // The text selection toolbar keeps Copy and Paste but loses the items that leave the app.
+        settings.disabledActionModeMenuItems = WebSettings.MENU_ITEM_SHARE or
+            WebSettings.MENU_ITEM_WEB_SEARCH or WebSettings.MENU_ITEM_PROCESS_TEXT
     }
 
     internal companion object {

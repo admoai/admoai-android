@@ -24,21 +24,22 @@ internal object AlwaysForeground : LeadFormForeground {
 }
 
 /**
- * The app process's own lifecycle (`ProcessLifecycleOwner`): STARTED while any Activity is started.
- * A process whose lifecycle is not set up yet, or cannot be read, counts as foreground, so a
- * deadline is never frozen for good.
+ * A [Lifecycle] read as foreground (STARTED or more) or background. A lifecycle that has not moved
+ * yet (INITIALIZED: for example an app that removed the androidx.startup provider) counts as
+ * foreground, so a deadline is never frozen for good; it then also counts background time. A
+ * lifecycle that cannot be read at all counts as foreground too.
  */
-internal object ProcessForeground : LeadFormForeground {
+internal class LifecycleForeground(private val lifecycle: () -> Lifecycle) : LeadFormForeground {
     override val isForeground: Boolean
         get() = try {
-            val state = ProcessLifecycleOwner.get().lifecycle.currentState
+            val state = lifecycle().currentState
             state == Lifecycle.State.INITIALIZED || state.isAtLeast(Lifecycle.State.STARTED)
         } catch (_: Throwable) {
             true
         }
 
     override fun observe(listener: (Boolean) -> Unit): () -> Unit = try {
-        val lifecycle = ProcessLifecycleOwner.get().lifecycle
+        val observed = lifecycle()
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> listener(true)
@@ -46,10 +47,13 @@ internal object ProcessForeground : LeadFormForeground {
                 else -> Unit
             }
         }
-        lifecycle.addObserver(observer)
-        val unsubscribe: () -> Unit = { lifecycle.removeObserver(observer) }
+        observed.addObserver(observer)
+        val unsubscribe: () -> Unit = { observed.removeObserver(observer) }
         unsubscribe
     } catch (_: Throwable) {
         {}
     }
 }
+
+/** The app process's own lifecycle (`ProcessLifecycleOwner`): STARTED while any Activity is started. */
+internal val ProcessForeground: LeadFormForeground = LifecycleForeground { ProcessLifecycleOwner.get().lifecycle }

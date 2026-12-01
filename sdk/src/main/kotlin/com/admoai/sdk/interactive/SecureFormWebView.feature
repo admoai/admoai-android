@@ -61,6 +61,7 @@ Feature: The form runs in a WebView that only the form's own origin can talk to
   Scenario: the form view is locked down
     Given a form view
     Then file access, content access, mixed content, multiple windows and DOM storage are off
+    And the text selection toolbar offers nothing that leaves the app
 
   Scenario: destroying the view removes the bridge
     Given a form view whose page has posted a message
@@ -81,5 +82,10 @@ Feature: The form runs in a WebView that only the form's own origin can talk to
 
   Scenario: the form cannot ask for the camera, the microphone, the location or a dialog
     Given a form view
+    When the page asks for the camera and microphone, the location, and shows an alert, a confirm and a prompt
+    Then every request is refused without any prompt to the viewer
+
+  Scenario: a form shown in a screen cannot raise a dialog or a permission prompt
+    Given a form view attached to a screen the viewer sees
     When the page asks for the camera and microphone, the location, and shows an alert, a confirm and a prompt
     Then every request is refused without any prompt to the viewer

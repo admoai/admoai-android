@@ -12,11 +12,6 @@ internal object SecureFormSurface {
     @Volatile
     private var cached: Boolean? = null
 
-    /** The device just failed to create the form's WebView: stop declaring support until the process restarts. */
-    fun markUnavailable() {
-        cached = false
-    }
-
     fun isAvailable(): Boolean {
         cached?.let { return it }
         return try {

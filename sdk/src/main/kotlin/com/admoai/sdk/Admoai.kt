@@ -155,6 +155,22 @@ class Admoai private constructor() {
 
     private val leadFormRegistry = LeadFormRegistry()
 
+    /** This device failed to create the form's WebView on the main thread: forms are off until restart. */
+    @Volatile
+    private var secureFormSurfaceFailed = false
+
+    private fun canHostLeadForms(): Boolean = !secureFormSurfaceFailed && secureFormSurfaceAvailable()
+
+    private fun onSecureFormSurfaceFailed() {
+        if (secureFormSurfaceFailed) return
+        secureFormSurfaceFailed = true
+        log(
+            "Lead Generation forms are off until the app restarts: this device could not create the " +
+                "form's WebView (missing, disabled or updating). Requests no longer declare support.",
+            LogLevel.WARNING
+        )
+    }
+
     private fun formScheduler(): LeadFormScheduler = leadFormScheduler ?: MainLooperScheduler
 
     /**
@@ -174,7 +190,7 @@ class Admoai private constructor() {
      * The same answer as on iOS and Flutter.
      */
     val interactiveExperiencesEnabled: Boolean
-        get() = leadFormValueProvider != null && secureFormSurfaceAvailable()
+        get() = leadFormValueProvider != null && canHostLeadForms()
 
     /** Turns the Lead Generation opt-in off: requests stop declaring support. */
     fun disableInteractiveExperiences() {
@@ -213,7 +229,7 @@ class Admoai private constructor() {
         // controller stale, so registration below refuses it.
         val generation = leadFormRegistry.currentGeneration()
         val provider = leadFormValueProvider
-        if (provider == null || !secureFormSurfaceAvailable()) return null
+        if (provider == null || !canHostLeadForms()) return null
         val descriptor = creative.interactiveExperience as? InteractiveExperience.LeadGeneration ?: return null
         // The bridge can only carry an instance the contract allows; any other would never reach the form.
         if (!BridgeProtocol.validInstanceId(descriptor.formInstanceId)) return null
@@ -235,7 +251,7 @@ class Admoai private constructor() {
             registry = leadFormRegistry,
             generation = generation,
             blankView = { View(appContext) },
-            onSurfaceUnavailable = SecureFormSurface::markUnavailable,
+            onSurfaceUnavailable = ::onSecureFormSurfaceFailed,
             foreground = leadFormForeground ?: ProcessForeground
         )
         if (!leadFormRegistry.register(controller, generation)) {
@@ -438,7 +454,7 @@ class Admoai private constructor() {
         // Always from the opt-in state: a declaration carried by the request object is never trusted.
         val interactiveExperience = InteractiveExperienceOptIn.requestExtension(
             leadFormValueProvider,
-            secureFormSurfaceAvailable
+            ::canHostLeadForms
         ) { e ->
             // The exception class only: a message could carry a value the app holds.
             log("Lead Generation value provider failed: ${e.javaClass.simpleName}", LogLevel.WARNING)
