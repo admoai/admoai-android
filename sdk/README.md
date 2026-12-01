@@ -2372,9 +2372,10 @@ click; your app does.
    `InteractiveExperience.LeadGeneration` gets a controller.
 3. While the creative is on screen: fire its impression once and call `prepare()`.
 4. On tap: call `open()`, read the state, and fire the click only if the form will open.
-5. Show your own loading UI until the state is `ReadyToShow`. Then show `controller.view()` and
-   report visibility with `setVisible`.
-6. Answer the state: a retry offer on a retryable failure; hide the creative when the form ended.
+5. Put `controller.view()` on screen right away, with your own loading UI laid over it (never hide
+   the form's view), and report visibility with `setVisible`. Remove the loading UI on `Visible`.
+6. Answer the state: a retry offer with a Close on a retryable failure, a Close while loading, and
+   hide the creative when the form ended.
 7. Open the form's links (privacy policy, the advertiser's Website) in a Custom Tab, and dispose
    the controller when the form closes.
 
@@ -2449,8 +2450,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import com.admoai.sdk.Admoai
-import com.admoai.sdk.interactive.ExternalLinkPurpose
-import com.admoai.sdk.interactive.FormPresentation
+import com.admoai.sdk.interactive.LeadFormLinkPurpose
+import com.admoai.sdk.interactive.LeadFormPresentation
 import com.admoai.sdk.interactive.LeadFormController
 import com.admoai.sdk.interactive.LeadFormHost
 import com.admoai.sdk.interactive.LeadFormState
@@ -2472,7 +2473,7 @@ object LeadForms : LeadFormHost {
      * The controller for a Lead Generation creative, created once per form and reused after a
      * rotation. Null means: do not show this creative.
      */
-    fun controllerFor(creative: Creative, presentation: FormPresentation): LeadFormController? {
+    fun controllerFor(creative: Creative, presentation: LeadFormPresentation): LeadFormController? {
         val experience = creative.interactiveExperience as? InteractiveExperience.LeadGeneration ?: return null
         find(experience.formInstanceId)?.let { return it }
         val controller = Admoai.getInstance().createLeadFormController(app, creative, presentation, this)
@@ -2533,7 +2534,7 @@ object LeadForms : LeadFormHost {
     override fun onRequestClose(controller: LeadFormController) = close(controller)
 
     // The privacy policy (any time) or the advertiser's Website (only after a submission).
-    override fun onOpenExternalLink(controller: LeadFormController, purpose: ExternalLinkPurpose, url: String) {
+    override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) {
         val uri = Uri.parse(url) // exactly as given: add nothing to it
         val tab = CustomTabsIntent.Builder().build()
         tab.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) // opened from the Application context
@@ -2558,6 +2559,7 @@ package com.example.leadforms
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -2572,7 +2574,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.admoai.sdk.interactive.FormPresentation
+import com.admoai.sdk.interactive.LeadFormPresentation
 import com.admoai.sdk.interactive.LeadFormController
 import com.admoai.sdk.interactive.LeadFormState
 import com.admoai.sdk.model.response.Creative
@@ -2589,7 +2591,7 @@ fun bindFullScreenLeadCreative(
     creativeView: View,
     creative: Creative
 ): LeadFormController? {
-    val controller = LeadForms.controllerFor(creative, FormPresentation.FULL_SCREEN)
+    val controller = LeadForms.controllerFor(creative, LeadFormPresentation.FULL_SCREEN)
     if (controller == null) {
         creativeView.visibility = View.GONE // unsupported here: a tap would lead nowhere
         return null
@@ -2611,9 +2613,9 @@ fun bindFullScreenLeadCreative(
 
 class LeadFormActivity : ComponentActivity() {
     private var controller: LeadFormController? = null
-    private lateinit var form: View
+    private lateinit var overlay: LinearLayout
     private lateinit var loading: ProgressBar
-    private lateinit var failure: LinearLayout
+    private lateinit var retry: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -2625,18 +2627,25 @@ class LeadFormActivity : ComponentActivity() {
         }
         this.controller = controller
 
-        form = controller.view()
+        // The form's view is on screen from the start and never hidden; the loading and retry UI is laid
+        // over it, so the form reports itself visible as soon as it is ready.
+        val form = controller.view()
         (form.parent as? ViewGroup)?.removeView(form) // still attached to the previous Activity after a rotation
         loading = ProgressBar(this)
-        failure = LinearLayout(this).apply {
+        retry = Button(this).apply { text = "Try again"; setOnClickListener { controller.retry() } }
+        overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(Button(context).apply { text = "Try again"; setOnClickListener { controller.retry() } })
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.WHITE)
+            isClickable = true // the form under the overlay gets no taps
+            addView(loading)
+            addView(retry)
+            // A way out while loading and after a failure: until the form shows its own close button.
             addView(Button(context).apply { text = "Close"; setOnClickListener { closeForm() } })
         }
         val root = FrameLayout(this)
         root.addView(form, FrameLayout.LayoutParams(MATCH, MATCH))
-        root.addView(loading, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
-        root.addView(failure, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        root.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(root)
 
         // Every back press goes to the form first: it goes back one stage and keeps the answers.
@@ -2659,12 +2668,13 @@ class LeadFormActivity : ComponentActivity() {
             closeForm()
             return
         }
-        val formShown = state == LeadFormState.ReadyToShow || state == LeadFormState.Visible ||
-            state == LeadFormState.Submitting || state is LeadFormState.Submitted
-        form.visibility = if (formShown) View.VISIBLE else View.INVISIBLE
-        loading.visibility = if (!formShown && state !is LeadFormState.Failed) View.VISIBLE else View.GONE
-        failure.visibility = if (state is LeadFormState.Failed) View.VISIBLE else View.GONE
-        if (formShown) controller.setVisible(true) // this screen is started: the form is really on screen
+        // This screen is started (the collector runs only then), so the form's view is really on screen.
+        controller.setVisible(true)
+        val formShown = state == LeadFormState.Visible || state == LeadFormState.Submitting ||
+            state is LeadFormState.Submitted
+        overlay.visibility = if (formShown) View.GONE else View.VISIBLE
+        loading.visibility = if (state is LeadFormState.Failed) View.GONE else View.VISIBLE
+        retry.visibility = if (state is LeadFormState.Failed) View.VISIBLE else View.GONE
     }
 
     override fun onStop() {
@@ -2686,7 +2696,6 @@ class LeadFormActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_FORM = "formInstanceId"
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-        private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
         fun intent(context: Context, formInstanceId: String): Intent =
             Intent(context, LeadFormActivity::class.java).putExtra(EXTRA_FORM, formInstanceId)
@@ -2714,10 +2723,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Button
@@ -2734,6 +2744,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -2741,14 +2752,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.admoai.sdk.interactive.FormPresentation
+import com.admoai.sdk.interactive.LeadFormPresentation
 import com.admoai.sdk.interactive.LeadFormController
 import com.admoai.sdk.interactive.LeadFormState
 import com.admoai.sdk.model.response.Creative
 
 @Composable
 fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Unit) {
-    val controller = remember(creative) { LeadForms.controllerFor(creative, FormPresentation.INLINE) }
+    val controller = remember(creative) { LeadForms.controllerFor(creative, LeadFormPresentation.INLINE) }
         ?: return // not shown: a tap would lead nowhere
     val state by controller.state.collectAsState()
     var tapped by remember(controller) { mutableStateOf(false) }
@@ -2771,8 +2782,8 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
 
     if (LeadForms.ended(state)) return // closed, expired or failed for good: the card is gone
 
-    val formShown = state == LeadFormState.ReadyToShow || state == LeadFormState.Visible ||
-        state == LeadFormState.Submitting || state is LeadFormState.Submitted
+    val formShown = state == LeadFormState.Visible || state == LeadFormState.Submitting ||
+        state is LeadFormState.Submitted
 
     // After the tap, the system back button goes to the form first; while the form is not shown
     // (loading, failed) the press closes it.
@@ -2786,37 +2797,39 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
             inViewport = coordinates.size.height > 0 && visible.height >= coordinates.size.height / 2f
         }
     ) {
-        if (formShown) {
-            // Inline, closing is the card's job (never while the lead is being sent).
-            TextButton(
-                onClick = { LeadForms.close(controller) },
-                enabled = state != LeadFormState.Submitting,
-                modifier = Modifier.align(Alignment.End)
-            ) { Text("Close") }
-            AndroidView(
-                factory = { controller.view().also { (it.parent as? ViewGroup)?.removeView(it) } },
-                modifier = Modifier.fillMaxWidth().height(560.dp)
-            )
-            ReportVisibility(controller, onScreen)
-        } else {
+        if (!tapped) {
             Box(
-                Modifier.clickable(enabled = !tapped || state is LeadFormState.Failed) {
+                Modifier.clickable {
                     tapped = true
                     LeadForms.tap(controller, creative)
                 }
-            ) {
-                creativeContent()
-                if (tapped && state !is LeadFormState.Failed) {
-                    CircularProgressIndicator(Modifier.align(Alignment.Center)) // the form is opening
-                }
-            }
-            if (tapped && state is LeadFormState.Failed) {
-                Row {
-                    Button(onClick = { LeadForms.tap(controller, creative) }) { Text("Try again") }
-                    TextButton(onClick = { LeadForms.close(controller) }) { Text("Close") }
+            ) { creativeContent() }
+            return@Column
+        }
+        // Inline, closing is the card's job in every state (never while the lead is being sent).
+        TextButton(
+            onClick = { LeadForms.close(controller) },
+            enabled = state != LeadFormState.Submitting,
+            modifier = Modifier.align(Alignment.End)
+        ) { Text("Close") }
+        // The form's view is on screen from the tap and never hidden: the loading and retry UI is laid
+        // over it, so the form reports itself visible as soon as it is ready.
+        Box(Modifier.fillMaxWidth().height(560.dp)) {
+            AndroidView(
+                factory = { controller.view().also { (it.parent as? ViewGroup)?.removeView(it) } },
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!formShown) {
+                Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
+                    if (state is LeadFormState.Failed) {
+                        Button(onClick = { LeadForms.tap(controller, creative) }) { Text("Try again") }
+                    } else {
+                        CircularProgressIndicator() // the form is opening
+                    }
                 }
             }
         }
+        ReportVisibility(controller, onScreen)
     }
 }
 
@@ -2915,7 +2928,7 @@ The SDK measures the deadline on the server's clock, so a device clock set wrong
 - the creative has no Lead Generation descriptor, or a descriptor this SDK cannot open.
 
 Call `createLeadFormController(context, creative, presentation, host)` on the main thread, once
-per served creative. `presentation` is `FormPresentation.FULL_SCREEN` or `FormPresentation.INLINE`.
+per served creative. `presentation` is `LeadFormPresentation.FULL_SCREEN` or `LeadFormPresentation.INLINE`.
 It is fixed for that controller.
 
 ### Step 3: prewarm (optional)
@@ -2941,14 +2954,22 @@ On the viewer's tap, in this order:
    retried, the form will not open. Do not fire the click: hide the creative (or request a new ad).
 3. Otherwise fire the creative's click with `fireClick(creative.tracking)`, **once**, on the first
    tap only.
-4. Show your own loading UI until the state is `ReadyToShow`. The form takes a moment to activate
-   and prefill.
-5. On `ReadyToShow`, show `controller.view()`. Call `setVisible(true)` once it is really on screen,
-   and `setVisible(false)` when it is hidden again (another screen on top, the app in the
-   background). **On Android the app reports visibility.** The form counts its opening only after
-   `setVisible(true)`.
+4. Right away, put `controller.view()` on screen where the form will show, and **lay your own
+   loading UI over it**. Never hide the form's view (no `GONE`, no `INVISIBLE`, no zero size)
+   while it loads. The form takes a moment to activate and prefill.
+5. Call `setVisible(true)` as soon as that screen is on screen, and `setVisible(false)` when it is
+   hidden again (another screen on top, the app in the background). **On Android the app reports
+   visibility.** The form reports itself visible, and counts its opening, as soon as it is ready
+   and you said it is on screen. Remove your loading UI when the state is `Visible`.
+6. Always offer a way out: a Close control while it loads and after a failure (and, inline, all
+   the time; see [Step 7](#step-7-closing)).
 
-`LeadForms.tap` in the [Quick start](#quick-start) does steps 1 to 3. A second tap never fires a
+A form that is ready but that your app does not report on screen within **30 seconds** (counted
+only while the app is in the foreground) fails with `temporary_failure`, retryable. `retry()` then
+shows the same form again, with no reload.
+
+`LeadForms.tap` in the [Quick start](#quick-start) does steps 1 to 3, and both Quick start screens
+do steps 4 to 6. A second tap never fires a
 second click. After a retryable failure, a tap retries: `open()` does that by itself, and the form
 opens once it is ready.
 
@@ -2996,14 +3017,14 @@ val noPrefill = object : LeadFormValueProvider {
 | State | What the viewer sees | What your app does |
 |---|---|---|
 | `Idle` | The creative | Show the creative |
-| `Preparing` | The creative; after a tap, your loading UI | Keep the creative. After a tap, show loading |
+| `Preparing` | The creative; after a tap, your loading UI over the form's view | Keep the creative. After a tap, the form's view with your loading UI over it, and a Close |
 | `Prepared` | The creative | Keep the creative |
-| `Activating` | Your loading UI | Show loading; the form is activating and prefilling |
-| `ReadyToShow` | The form, once you add it | Show `controller.view()`, then `setVisible(true)` |
-| `Visible` | The form | Nothing; report `setVisible(false/true)` as visibility changes |
+| `Activating` | Your loading UI over the form's view | Keep the loading UI and the Close; the form is activating and prefilling |
+| `ReadyToShow` | Your loading UI over the form's view | Nothing more if you already called `setVisible(true)`: the form becomes `Visible` at once. Otherwise call it now (within 30 s) |
+| `Visible` | The form | Remove your loading UI; report `setVisible(false/true)` as visibility changes |
 | `Submitting` | The form, sending the lead | **Do not close the form**, not even on back |
 | `Submitted(leadId, submittedAt)` | The form's confirmation | Leave it; the viewer closes it (inline: with your Close button) |
-| `Failed(errorCode, retryable = true)` | Your retry offer | Offer "Try again" (`retry()`, or a tap through `open()`) and Close |
+| `Failed(errorCode, retryable = true)` | Your retry offer, over the form's view | Offer "Try again" (`retry()`, or a tap through `open()`) and Close. Withdraw the offer as soon as the state moves on |
 | `Failed(errorCode, retryable = false)` | Nothing of the form | Hide the creative (or request a new ad). Send no automatic new request |
 | `Expired` | Nothing of the form | Same as a failure that cannot be retried |
 | `Disposed` | Nothing of the form | The form closed: hide the creative. **The SDK can dispose it on its own** (see [Step 7](#step-7-closing)) |
@@ -3022,6 +3043,7 @@ Every way a form closes:
 | The form's Back arrow on its first stage (inline) | Viewer | `onRequestClose` | Same |
 | System back or the back gesture, while the form is shown | Viewer | Your `OnBackPressedCallback` / `BackHandler`; pass it to `handleBack()` | The form goes back one stage with every answer kept, or, on its first stage and on its confirmation, calls `onRequestClose`. While `Submitting` the press is consumed |
 | System back while the form is not shown (loading, failed) | Viewer | `handleBack()` returns `false` | The press is yours: close the form |
+| Your Close control while it loads or after a retryable failure | Viewer | n/a | Call `dispose()` (`LeadForms.close`) and remove the form |
 | After sending: the confirmation | Viewer | `onRequestClose` (full screen: its close button) | Inline, the form shows no close button: your card's Close button closes it |
 | Your own Close button, or leaving the screen | Your app | n/a | Call `dispose()`; never while `Submitting` |
 | A tap outside, if you host the form in a dialog | Viewer | Your dialog | Do not dismiss on an outside tap. Treat the dialog's dismiss request like the back button |
@@ -3041,8 +3063,8 @@ The form asks your app to open two kinds of link, both through
 
 | `purpose` | When | What to do |
 |---|---|---|
-| `ExternalLinkPurpose.PRIVACY_POLICY` | Any time the form is shown | Open it outside the form |
-| `ExternalLinkPurpose.WEBSITE_CTA` | Only after the lead was sent, on the confirmation | Open it outside the form |
+| `LeadFormLinkPurpose.PRIVACY_POLICY` | Any time the form is shown | Open it outside the form |
+| `LeadFormLinkPurpose.WEBSITE_CTA` | Only after the lead was sent, on the confirmation | Open it outside the form |
 
 - **Open the URL exactly as given**, in a Custom Tab or the browser, never inside the form's view.
   Add no token, no form value and no identifier.
@@ -3061,7 +3083,7 @@ The form asks your app to open two kinds of link, both through
 | Click | **Your app** | The viewer's first tap, after `open()`, only when the form will open | `fireClick(creative.tracking)` | Fire once; a second tap fires nothing |
 | `form_open` | SDK (automatic) | The first `setVisible(true)` of the form | none | Once per form, also counted once by the server |
 | `form_start` | SDK (automatic) | The viewer moves past a stage of the form for the first time | none | Once per form |
-| `form_submit` | **Admoai's server** | The lead is accepted | none | The server counts it once; the SDK never reports it |
+| `form_submit` | **Admoai's server** | The lead is accepted | none: **your app does nothing** | The server counts it once; neither the SDK nor your app reports it |
 | `website_cta_click` | SDK (automatic) | The Website link was handed to your app | none | Once per form; never when no link was handed |
 
 The SDK tries each form event up to three times if the network fails: at once, then after 1 and 2
@@ -3076,18 +3098,21 @@ never show the code to the viewer.
 
 | `errorCode` | Meaning | `retryable` | What to show |
 |---|---|---|---|
-| `temporary_failure` | The form page could not be loaded (no network, a 5xx, 408 or 429), or a step of its start-up did not answer in time | yes | Your retry offer. `retry()` (or the next tap) loads it again in the same view |
+| `temporary_failure` | The form page could not be loaded (no network, a 5xx, 408 or 429), a step of its start-up did not answer in time, or the form was ready but not shown within 30 seconds | yes, except when the form itself reports it as final | Your retry offer. `retry()` (or the next tap) loads it again in the same view, or shows it again |
 | `rate_limited` | Too many requests right now | yes | Your retry offer |
 | `renderer_gone` | The system ended the WebView's renderer | yes before the form was activated, no after | Before: your retry offer (a fresh WebView in the same view). After: hide the creative |
-| `form_not_available` | Lead Generation is not available for this app or form right now (the page answered 404 or another 4xx) | no | Hide the creative |
+| `form_not_available` | Lead Generation is not available for this app or form right now (the page answered 404 or another 4xx, or the form says so) | no | Hide the creative |
 | `navigation_blocked` | The page tried to leave the form, so the SDK closed it | no | Hide the creative |
-| `reloaded` | The page reloaded after it was activated and lost the viewer's answers | no | Hide the creative |
-| `bridge_error` | The page and the SDK cannot talk (an unknown bridge version) | no | Hide the creative |
+| `reloaded` | The page reloaded by itself after it was activated and lost the viewer's answers | no | Hide the creative |
+| `bridge_error` | The page and the SDK cannot talk: an unknown bridge version, or a message the SDK refuses while it waits for that very message | no | Hide the creative |
 | `surface_unavailable` | The device could not create the form's WebView (missing, disabled or updating) | no | Hide the creative |
-| `revoked`, `unauthorized`, `invalid_request` | The form session is no longer valid | no | Hide the creative |
+| `revoked` | The form session is no longer valid | no | Hide the creative |
+| `unauthorized` | The form session was not accepted | no | Hide the creative |
 
-A form session that expired is not a `Failed` state: it is `Expired`. The page's own retryable
-codes follow the shared error catalog; anything the catalog marks final is never retryable.
+These are the only codes your app can receive. A form session that expired is not a `Failed` state:
+it is `Expired`. A failed submission never reaches your app; the form shows it and keeps the
+answers. `temporary_failure` can come back with `retryable = false` when the form reports it as
+final, which is one more reason to decide from `retryable` only.
 
 ### Journey Lead Forms
 
@@ -3132,9 +3157,18 @@ retry and Close controls need content descriptions like the rest of your UI.
 - The form view makes exactly one page load. A navigation away, a page form post or a second page
   ends the form with `navigation_blocked`.
 - It cannot open windows or pop-ups, read files or content providers, load mixed content, use DOM
-  storage or third-party cookies, ask for location, or download files.
+  storage or third-party cookies, or download files.
+- It cannot raise any system prompt: camera, microphone and location requests are denied, file
+  pickers do not open, and JavaScript `alert`, `confirm` and `prompt` are answered without any UI.
+  A long press on a link or an image opens no preview and no menu; text fields keep theirs (paste).
 - It uses its own WebView profile where the device supports one. The view holds the application
   context and borrows your screen's context only while attached.
+
+**Time limits count only while your app is in the foreground.** Every wait of the form's start-up,
+and the 30 seconds a ready form waits to be shown, pause while the app is in the background or the
+phone is locked, and resume on return. A viewer who switches apps mid-load comes back to a form
+that is still loading, not to a failure. The 15-minute deadline of a served creative is the
+server's and does not pause.
 
 **Threading.** Call every controller method on the main thread. State changes and host callbacks
 arrive on the main thread.
@@ -3170,8 +3204,10 @@ Do:
   `createLeadFormController` returned null.
 - On tap: `open()` first, read `state.value`, then `fireClick` once, only when the state is not
   `Expired`, `Disposed` or a `Failed` that cannot be retried.
-- Show `controller.view()` only from `ReadyToShow`, and call `setVisible(true/false)` with real
-  visibility.
+- Put `controller.view()` on screen right after the tap, with your loading UI laid over it, never
+  hidden; call `setVisible(true/false)` with real visibility.
+- Offer a Close control in every state of the form: while loading, after a failure, and inline
+  all the time.
 - Route every back press through `handleBack()` first.
 - Implement both `LeadFormHost` methods. Open links in a Custom Tab, unchanged.
 - Keep controllers outside Activities (application scope or a ViewModel). Remove `view()` from its

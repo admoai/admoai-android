@@ -54,7 +54,7 @@ jobs:
             case "$1" in
             # Markdown at the root and the listed files only (in a case pattern `*` also matches
             # `/`, so deeper Markdown is matched first and counts as code).
-            sdk/README.md|.github/ISSUE_TEMPLATE/*.md|LICENSE) return 0 ;;
+            .github/ISSUE_TEMPLATE/*.md|LICENSE) return 0 ;;
             */*.md) return 1 ;;
             *.md) return 0 ;;
             *) return 1 ;;
@@ -103,6 +103,10 @@ jobs:
 
       - name: Assemble :sdk (release)
         run: ./gradlew :sdk:assembleRelease --stacktrace
+
+      # sdk/README.md counts as code for this workflow: its Lead Generation examples are compiled.
+      - name: README Lead Generation examples compile (:readme-snippets)
+        run: ./gradlew :readme-snippets:compileDebugKotlin --stacktrace
 
       - name: Upload lint & test reports
         if: ${{ !cancelled() }}
