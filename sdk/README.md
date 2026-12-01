@@ -2453,18 +2453,23 @@ class App : Application() {
 
 **2. `LeadForms`: one place that owns the forms.** It keeps each controller for as long as its form
 lives, not as long as a screen instance, so a form survives a rotation (see
-[Platform notes](#platform-notes)). Each form is tied to the Activity that shows its creative: when
-that Activity finishes for good (not on a rotation), its forms are closed and their WebViews freed.
-`LeadForms` fires the impression and the click once each, closes forms, and opens the form's links.
+[Platform notes](#platform-notes)). Each form is tied to the **screen** that shows its creative,
+given as a `LifecycleOwner`: the Activity in an app with one screen per Activity; in a
+single-Activity app, the Fragment's `viewLifecycleOwner` or, in Compose,
+`LocalLifecycleOwner.current` (the navigation destination). When that screen goes away for good, its
+forms are closed and their WebViews freed. `LeadForms` fires the impression and the click once
+each, closes forms, and opens the form's links.
 
 ```kotlin
 package com.example.leadforms
 
+import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.ComponentActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -2482,7 +2487,7 @@ import java.util.WeakHashMap
 object LeadForms : LeadFormHost {
     private lateinit var app: Application
     private val controllers = HashMap<String, LeadFormController>()
-    private val screens = WeakHashMap<ComponentActivity, MutableSet<String>>()
+    private val screens = WeakHashMap<LifecycleOwner, MutableSet<String>>()
     private val impressed = HashSet<String>()
     private val tapped = HashSet<String>()
     private val clicked = HashSet<String>()
@@ -2493,22 +2498,29 @@ object LeadForms : LeadFormHost {
     }
 
     /**
-     * The controller for a creative whose `interactiveExperience` is a `LeadGeneration`, created once
-     * per form and reused after a rotation, and tied to [screen], the Activity that shows the
-     * creative. Null means: do not show this creative, a tap would lead nowhere.
+     * The controller for a creative whose `interactiveExperience` is a `LeadGeneration`, tied to
+     * [screen], the `LifecycleOwner` that shows the creative, in [activity]. The live controller is
+     * reused (after a rotation, or a scroll back in a list). Null means: do not show this creative,
+     * a tap would lead nowhere. That is also the answer for a form the viewer already opened and that
+     * has ended since (closed, expired or failed): its creative is done.
      */
     fun controllerFor(
-        screen: ComponentActivity,
+        screen: LifecycleOwner,
+        activity: Activity,
         creative: Creative,
         presentation: LeadFormPresentation
     ): LeadFormController? {
         val experience = creative.interactiveExperience as? InteractiveExperience.LeadGeneration ?: return null
-        val controller = find(experience.formInstanceId)
-            ?: Admoai.getInstance().createLeadFormController(app, creative, presentation, this)
-            ?: return null
-        controllers[experience.formInstanceId] = controller
-        waitingForScreen -= experience.formInstanceId
-        closeWithScreen(screen, experience.formInstanceId)
+        val id = experience.formInstanceId
+        val controller = find(id)
+            ?: if (id in tapped) {
+                return null // opened before and ended since: never a second form for the same creative
+            } else {
+                Admoai.getInstance().createLeadFormController(app, creative, presentation, this) ?: return null
+            }
+        controllers[id] = controller
+        waitingForScreen -= id
+        closeWithScreen(screen, activity, id)
         return controller
     }
 
@@ -2571,16 +2583,18 @@ object LeadForms : LeadFormHost {
     }
 
     /**
-     * Closes the forms of [screen] when it is destroyed. A rotation keeps a form the viewer opened until
-     * a screen claims it again through the same creative (or until a screen finishes for good); a
-     * form never opened is closed either way, since a recreated screen usually shows a new ad.
+     * Closes the forms of [screen] when it is destroyed. A screen recreated by the system (a rotation,
+     * or an Activity the system destroyed without finishing it) keeps a form the viewer opened until a
+     * screen claims it again through the same creative, or until a screen goes away for good; a form
+     * never opened is closed either way, since a recreated screen usually shows a new ad.
      */
-    private fun closeWithScreen(screen: ComponentActivity, formInstanceId: String) {
+    private fun closeWithScreen(screen: LifecycleOwner, activity: Activity, formInstanceId: String) {
         val forms = screens.getOrPut(screen) {
             mutableSetOf<String>().also { ids ->
                 screen.lifecycle.addObserver(object : DefaultLifecycleObserver {
                     override fun onDestroy(owner: LifecycleOwner) {
-                        val rotating = screen.isChangingConfigurations
+                        val rotating = activity.isChangingConfigurations ||
+                            (screen === activity && !activity.isFinishing)
                         ids.forEach { id ->
                             if (rotating && id in tapped) {
                                 waitingForScreen += id
@@ -2618,6 +2632,13 @@ object LeadForms : LeadFormHost {
         }
     }
 }
+
+/** The Activity behind a Context (a View's or a composable's), or null. */
+tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 ```
 
 **3. Request an ad and route its creative.** Only a creative whose `interactiveExperience` is
@@ -2630,7 +2651,7 @@ package com.example.leadforms
 import android.graphics.Rect
 import android.view.View
 import android.view.ViewTreeObserver
-import androidx.activity.ComponentActivity
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.admoai.sdk.Admoai
 import com.admoai.sdk.model.response.Creative
@@ -2640,13 +2661,15 @@ import kotlinx.coroutines.launch
 
 /**
  * Requests one ad for [placementKey], draws it with [render] (your own drawing, as for any native
- * ad) and wires its tap. [creativeView] is the view [render] drew the creative into. A Lead
- * Generation creative is bound, and its impression fired, only once it is really on screen.
+ * ad) and wires its tap. [screen] is the screen that shows it: the Activity, or a Fragment's
+ * `viewLifecycleOwner` in a single-Activity app. [creativeView] is the view [render] drew the
+ * creative into. A Lead Generation creative is bound, and its impression fired, only once it is
+ * really on screen.
  */
-fun showAd(activity: ComponentActivity, placementKey: String, creativeView: View, render: (Creative) -> Unit) {
+fun showAd(screen: LifecycleOwner, placementKey: String, creativeView: View, render: (Creative) -> Unit) {
     val sdk = Admoai.getInstance()
     val request = sdk.createRequestBuilder().addPlacement(key = placementKey).build()
-    activity.lifecycleScope.launch {
+    screen.lifecycleScope.launch {
         val creative = try {
             sdk.requestAds(request).first().data?.firstOrNull()?.creatives?.firstOrNull()
         } catch (e: Exception) {
@@ -2658,7 +2681,7 @@ fun showAd(activity: ComponentActivity, placementKey: String, creativeView: View
             // A Lead Generation creative: its tap opens the form (full screen here; 4b shows inline).
             is InteractiveExperience.LeadGeneration -> {
                 render(creative)
-                creativeView.doOnceHalfVisible { bindFullScreenLeadCreative(activity, creativeView, creative) }
+                creativeView.doOnceHalfVisible { bindFullScreenLeadCreative(screen, creativeView, creative) }
             }
             // A form this SDK cannot open: do not show this creative, a tap would lead nowhere.
             is InteractiveExperience.Unsupported -> creativeView.visibility = View.GONE
@@ -2705,6 +2728,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.admoai.sdk.interactive.LeadFormPresentation
@@ -2715,11 +2739,13 @@ import kotlinx.coroutines.launch
 
 /**
  * Binds a creative whose `interactiveExperience` is `InteractiveExperience.LeadGeneration`, once per
- * creative, shown in [screen]. Call it once the creative is really on screen (as for any impression;
- * `showAd` uses `doOnceHalfVisible`). Its form is closed when [screen] finishes for good.
+ * creative, shown in [screen] (the Activity, or a Fragment's `viewLifecycleOwner`). Call it once the
+ * creative is really on screen (as for any impression; `showAd` uses `doOnceHalfVisible`). Its form
+ * is closed when [screen] goes away for good.
  */
-fun bindFullScreenLeadCreative(screen: ComponentActivity, creativeView: View, creative: Creative) {
-    val controller = LeadForms.controllerFor(screen, creative, LeadFormPresentation.FULL_SCREEN)
+fun bindFullScreenLeadCreative(screen: LifecycleOwner, creativeView: View, creative: Creative) {
+    val activity = creativeView.context.findActivity() ?: return
+    val controller = LeadForms.controllerFor(screen, activity, creative, LeadFormPresentation.FULL_SCREEN)
     if (controller == null) {
         creativeView.visibility = View.GONE // the form cannot open here: a tap would lead nowhere
         return
@@ -2728,7 +2754,7 @@ fun bindFullScreenLeadCreative(screen: ComponentActivity, creativeView: View, cr
     creativeView.setOnClickListener {
         // The form screen is `singleTop`: a second tap while it opens brings back the same screen.
         if (LeadForms.tap(controller, creative)) {
-            screen.startActivity(LeadFormActivity.intent(screen, controller.formInstanceId))
+            activity.startActivity(LeadFormActivity.intent(activity, controller.formInstanceId))
         }
     }
     // Once the form closed, expired or failed for good, the creative goes away: its tap would open nothing.
@@ -2862,11 +2888,7 @@ draws **no close button of its own**, so the card always offers one.
 ```kotlin
 package com.example.leadforms
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.view.ViewGroup
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -2893,6 +2915,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -2910,14 +2933,15 @@ import com.admoai.sdk.model.response.Creative
 @OptIn(ExperimentalFoundationApi::class) // BringIntoViewRequester, to show the opened form whole
 @Composable
 fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Unit) {
-    val screen = LocalContext.current.findActivity() as? ComponentActivity ?: return
+    val activity = LocalContext.current.findActivity() ?: return
+    val screen = LocalLifecycleOwner.current // the navigation destination, or the Activity
     val controller = remember(creative) {
-        LeadForms.controllerFor(screen, creative, LeadFormPresentation.INLINE)
-    } ?: return // not shown: a tap would lead nowhere
+        LeadForms.controllerFor(screen, activity, creative, LeadFormPresentation.INLINE)
+    } ?: return // not shown: a tap would lead nowhere, or its form already ended
     val state by controller.state.collectAsState()
     // Kept by LeadForms, so a rotation or a scroll back does not forget that the form was opened.
     var tapped by remember(controller) { mutableStateOf(LeadForms.wasTapped(controller)) }
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val lifecycle by screen.lifecycle.currentStateFlow.collectAsState()
     val started = lifecycle.isAtLeast(Lifecycle.State.STARTED)
 
     // The creative counts as seen when at least half of it is in the viewport (impression and prewarm).
@@ -2930,7 +2954,7 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
     // opened form is closed by its Close button, or with its screen (LeadForms).
     DisposableEffect(controller) {
         onDispose {
-            if (!screen.isChangingConfigurations && !LeadForms.wasTapped(controller)) {
+            if (!activity.isChangingConfigurations && !LeadForms.wasTapped(controller)) {
                 LeadForms.release(controller)
             }
         }
@@ -2941,9 +2965,15 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
     val formShown = state == LeadFormState.Visible || state == LeadFormState.Submitting ||
         state is LeadFormState.Submitted
 
-    // After the tap, the system back button goes to the form first; while the form is not shown
-    // (loading, failed) the press closes it.
-    BackHandler(enabled = tapped) {
+    // The form counts as on screen when any part of it is in the viewport (the viewer can scroll to
+    // the rest).
+    var formInViewport by remember(controller) { mutableStateOf(false) }
+    // Set by the tap only, so the card scrolls into view when it opens, never when it is composed again.
+    var openedNow by remember(controller) { mutableStateOf(false) }
+
+    // While the opened form is in view, the system back button goes to it first; while it is not
+    // shown yet (loading, failed) the press closes it.
+    BackHandler(enabled = tapped && formInViewport) {
         if (!controller.handleBack()) LeadForms.release(controller)
     }
 
@@ -2953,17 +2983,20 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
                 .onGloballyPositioned { if (it.visibleFraction() >= 0.5f) creativeSeen = true }
                 .clickable {
                     tapped = true
+                    openedNow = true
                     LeadForms.tap(controller, creative)
                 }
         ) { creativeContent() }
         return
     }
 
-    // The form counts as on screen when any part of it is in the viewport (the viewer can scroll to
-    // the rest), and the card is brought fully into view when it opens.
-    var formInViewport by remember(controller) { mutableStateOf(false) }
     val bringIntoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(controller) { bringIntoView.bringIntoView() }
+    LaunchedEffect(openedNow) {
+        if (openedNow) {
+            bringIntoView.bringIntoView()
+            openedNow = false
+        }
+    }
 
     Column(Modifier.bringIntoViewRequester(bringIntoView)) {
         // Inline, closing is the card's job in every state (never while the lead is being sent).
@@ -2985,7 +3018,16 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
                 modifier = Modifier.fillMaxSize()
             )
             if (!formShown) {
-                Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.White)
+                        // The form under the overlay gets no touch while it loads or failed.
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
                     if (state is LeadFormState.Failed) {
                         Button(onClick = { LeadForms.tap(controller, creative) }) { Text("Try again") }
                     } else {
@@ -3011,11 +3053,6 @@ private fun ReportVisibility(controller: LeadFormController, onScreen: Boolean) 
 private fun LayoutCoordinates.visibleFraction(): Float =
     if (size.height == 0) 0f else boundsInWindow().height / size.height
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
 ```
 
 `LeadForms.tap` repeats nothing that must happen once. After a retryable failure, the next tap
@@ -3118,7 +3155,8 @@ starts by itself, in order, as soon as one of the two is shown, fails, ends or i
 a waiting form loads it at once.
 
 Close a prepared form you no longer need: `LeadForms` in the Quick start closes the forms of a screen
-when that screen finishes for good, and the inline card releases an unopened form when the card
+when that screen goes away for good (an Activity that finishes, a Fragment view or navigation
+destination that is removed), and the inline card releases an unopened form when the card
 leaves (`LeadForms.release`; never on a rotation, never while `Submitting`). Without that, each
 unopened form keeps a WebView and one of the two places, and prewarming stops for the whole app.
 
@@ -3223,7 +3261,7 @@ Every way a form closes:
 | System back while the form is not shown (loading, failed) | Viewer | `handleBack()` returns `false` | The press is yours: close the form |
 | Your Close control while it loads or after a retryable failure | Viewer | n/a | Call `dispose()` (`LeadForms.close`) and remove the form |
 | After sending: the confirmation | Viewer | `onRequestClose` (full screen: its close button) | Inline, the form shows no close button: your card's Close button closes it |
-| Your own Close button, or the screen that shows the creative finishing for good | Your app | n/a | Call `dispose()` (`LeadForms.close`, or `LeadForms` does it when the screen finishes); never while `Submitting` |
+| Your own Close button, or the screen that shows the creative going away for good (its Activity finishing, its Fragment view or navigation destination removed) | Your app | n/a | Call `dispose()` (`LeadForms.close`, or `LeadForms` does it when the screen goes away); never while `Submitting` |
 | A tap outside, if you host the form in a dialog | Viewer | Your dialog | Do not dismiss on an outside tap. Treat the dialog's dismiss request like the back button |
 | The signed-in user changed (`setUserConfig` with another id, `clearUserConfig`), `disableInteractiveExperiences()`, `disposeAllLeadForms()`, `Admoai.initialize` again | SDK | The state becomes `Disposed`; **no callback** | Hide the creative and the form |
 | Failure that cannot be retried, or expiry | SDK | `Failed(retryable = false)` or `Expired` | Hide the creative |
@@ -3310,10 +3348,11 @@ with the same controller, steps, states and tracking. Keep your Journey integrat
 
 **Rotation and configuration changes.** Keep the controller in a place that outlives the Activity:
 an application-scoped holder like `LeadForms`, or a `ViewModel`. Do not keep it in the Activity.
-- Keep the served creative across the rotation too (a `ViewModel`, or saved state): the new screen
+- Keep the served creative across the rotation too, in a `ViewModel` (not in saved state, which
+  would bring back a stale creative after process death): the new screen
   finds the open form again through the same creative. A screen that requests a new ad each time it
   is created loses an open inline form on a rotation: `LeadForms` closes forms nobody opened at
-  once, and an opened form nobody claimed again when a screen finishes for good.
+  once, and an opened form nobody claimed again when a screen goes away for good.
 - The controller keeps only the application context. It keeps its `LeadFormHost` until `dispose()`,
   so **the host must outlive Activities and must not be one** (nor capture one): `LeadForms` is an
   application-scoped object for that reason. A host that is an Activity is leaked by a rotation
