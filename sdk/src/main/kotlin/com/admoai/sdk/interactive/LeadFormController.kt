@@ -121,6 +121,8 @@ class LeadFormController internal constructor(
     private val blankView: (() -> View)? = null,
     /** The monotonic clock a stamped deadline is judged on. */
     private val elapsedRealtime: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    /** Told when the device proved it cannot create the form's WebView, so requests stop declaring support. */
+    private val onSurfaceUnavailable: () -> Unit = {},
     /** Whether the app is in the foreground: the form's deadlines count only foreground time. */
     private val foreground: LeadFormForeground = AlwaysForeground
 ) {
@@ -467,6 +469,7 @@ class LeadFormController internal constructor(
         } catch (e: Throwable) {
             log("Lead form surface could not be created: ${e.javaClass.simpleName}")
             surfaceUnavailable = true
+            onSurfaceUnavailable()
             end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
             return null
         }
@@ -479,9 +482,20 @@ class LeadFormController internal constructor(
         return t
     }
 
+    /**
+     * Loads the form page. A load renews a WebView that already loaded something, which can fail
+     * like a first creation (a WebView provider missing or updating): the form then ends instead of
+     * throwing into the app or staying `Preparing` with no deadline.
+     */
     private fun load(t: BridgeTransport) {
-        t.load(launchUrlWithIdentity())
         arm(contract.bridgeReadyTimeoutMs, setOf("bridge_ready"))
+        try {
+            t.load(launchUrlWithIdentity())
+        } catch (e: Throwable) {
+            log("Lead form surface could not be created: ${e.javaClass.simpleName}")
+            onSurfaceUnavailable()
+            end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
+        }
     }
 
     /** Loads the page again in the same view, with the same identity, after a failure the SDK started over. */

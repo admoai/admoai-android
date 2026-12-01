@@ -1352,4 +1352,59 @@ class LeadFormControllerTest {
         scheduler.advance(60_000)
         assertEquals(LeadFormState.Visible, c.state.value)
     }
+
+    @Test
+    fun `a form that never answers its preparation fails for now`() {
+        val c = controller()
+        c.prepare()
+        page("bridge-ready")
+        scheduler.advance(BridgeContract.preparedTimeoutMs - 1)
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        scheduler.advance(1)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+    }
+
+    @Test
+    fun `a deadline does nothing once its step answered or the form was disposed`() {
+        val c = controller()
+        prepared(c)
+        val other = FakeTransport()
+        val gone = controller(on = other)
+        gone.prepare()
+        gone.dispose()
+        scheduler.advance(10 * 60_000L)
+        assertEquals(LeadFormState.Prepared, c.state.value)
+        assertEquals(LeadFormState.Disposed, gone.state.value)
+    }
+
+    @Test
+    fun `a form view that cannot be created again on a retry ends the form`() {
+        val failing = object : BridgeTransport by transport {
+            var loadsSeen = 0
+            override fun load(url: String) {
+                if (++loadsSeen > 1) throw RuntimeException("WebView provider updating")
+                transport.load(url)
+            }
+        }
+        var gaveUp = 0
+        val c = LeadFormController(
+            descriptor = descriptor(),
+            presentation = LeadFormPresentation.FULL_SCREEN,
+            host = host,
+            transportFactory = { failing },
+            clock = { now },
+            channel = channel,
+            valueProvider = emptyProvider(),
+            scheduler = scheduler,
+            onSurfaceUnavailable = { gaveUp++ }
+        )
+        c.prepare()
+        transport.loadFailed(503)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+        c.retry() // must not throw
+        assertEquals(LeadFormState.Failed("surface_unavailable", false), c.state.value)
+        assertEquals(1, gaveUp)
+        scheduler.advance(BridgeContract.bridgeReadyTimeoutMs * 2)
+        assertEquals(LeadFormState.Failed("surface_unavailable", false), c.state.value)
+    }
 }

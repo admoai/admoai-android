@@ -30,3 +30,8 @@ Feature: A form's deadline follows the server's clock, not the device's
     Given a decision response whose creatives carry no Lead Generation form
     When the SDK receives it
     Then nothing is changed and nothing fails
+
+  Scenario: a decision response's Date header sets the deadline of its forms
+    Given the engine answers a decision with a Lead Generation form and a Date header
+    When the SDK receives the decision
+    Then the form's deadline is the time left by the server's clock, from the moment it arrived

@@ -169,11 +169,12 @@ class Admoai private constructor() {
     }
 
     /**
-     * Whether the app opted in to Lead Generation ([enableInteractiveExperiences]) and has not opted
-     * out since. Requests declare support only while this is true and the device can host the form.
+     * Whether this app's requests declare Lead Generation support: it opted in
+     * ([enableInteractiveExperiences]), has not opted out since, and this device can host the form.
+     * The same answer as on iOS and Flutter.
      */
     val interactiveExperiencesEnabled: Boolean
-        get() = leadFormValueProvider != null
+        get() = leadFormValueProvider != null && secureFormSurfaceAvailable()
 
     /** Turns the Lead Generation opt-in off: requests stop declaring support. */
     fun disableInteractiveExperiences() {
@@ -234,6 +235,7 @@ class Admoai private constructor() {
             registry = leadFormRegistry,
             generation = generation,
             blankView = { View(appContext) },
+            onSurfaceUnavailable = SecureFormSurface::markUnavailable,
             foreground = leadFormForeground ?: ProcessForeground
         )
         if (!leadFormRegistry.register(controller, generation)) {

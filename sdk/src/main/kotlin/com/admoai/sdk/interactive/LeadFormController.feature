@@ -347,3 +347,18 @@ Feature: An app prepares and opens a Lead Generation form through one controller
     Given the app put the form's view on screen under its loading UI right after the tap
     When the form is ready
     Then the controller is visible at once
+
+  Scenario: a form that never answers its preparation fails for now
+    Given the form page reported ready
+    When the form does not report it is prepared within the contract's time
+    Then the controller failed with a failure that can be retried
+
+  Scenario: a deadline does nothing once its step answered or the form was disposed
+    Given a controller whose form reported it is prepared, and another the app disposed while it loaded
+    When more than every deadline passes
+    Then the first is still prepared and the second still disposed
+
+  Scenario: a form view that cannot be created again on a retry ends the form
+    Given a controller whose page failed to load for now
+    When the retry cannot create a fresh form view
+    Then the controller failed with an unavailable surface that cannot be retried, without throwing

@@ -4,10 +4,12 @@ import com.admoai.sdk.model.response.AdData
 import com.admoai.sdk.model.response.Creative
 import com.admoai.sdk.model.response.DecisionResponse
 import com.admoai.sdk.model.response.InteractiveExperience
+import io.ktor.client.engine.mock.respond
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -64,14 +66,15 @@ class LeadFormDeadlinesTest {
     @Test
     fun `a device clock set wrong does not change the deadline`() {
         val onTime = descriptor()
-        val skewed = descriptor()
-        LeadFormDeadlines.stamp(response(onTime), dateHeader) { 5_000L }
-        // The device clock is never read: only the header and the monotonic clock take part.
-        val before = System.currentTimeMillis()
-        LeadFormDeadlines.stamp(response(skewed), dateHeader) { 5_000L }
-        assertTrue(before > 0)
-        assertEquals(onTime.deadlineElapsedRealtimeMillis, skewed.deadlineElapsedRealtimeMillis)
-        assertEquals(5_000L + fifteenMinutes, skewed.deadlineElapsedRealtimeMillis)
+        val ahead = descriptor()
+        val behind = descriptor()
+        // With the server's Date header, the device clock takes no part, however wrong it is.
+        LeadFormDeadlines.stamp(response(onTime), dateHeader, deviceNow = { serverNow }) { 5_000L }
+        LeadFormDeadlines.stamp(response(ahead), dateHeader, deviceNow = { serverNow + 16 * 60_000L }) { 5_000L }
+        LeadFormDeadlines.stamp(response(behind), dateHeader, deviceNow = { serverNow - 3_600_000L }) { 5_000L }
+        assertEquals(5_000L + fifteenMinutes, onTime.deadlineElapsedRealtimeMillis)
+        assertEquals(onTime.deadlineElapsedRealtimeMillis, ahead.deadlineElapsedRealtimeMillis)
+        assertEquals(onTime.deadlineElapsedRealtimeMillis, behind.deadlineElapsedRealtimeMillis)
     }
 
     @Test
@@ -102,5 +105,35 @@ class LeadFormDeadlinesTest {
         assertEquals(response(null, null), plain)
         LeadFormDeadlines.stamp(DecisionResponse(), dateHeader) { 5_000L }
         LeadFormDeadlines.stamp(DecisionResponse(data = emptyList()), null) { null }
+    }
+
+    @Test
+    fun `a decision response's Date header sets the deadline of its forms`() {
+        val body = java.io.File("src/test/resources/fixtures/golden-wire/lead_generation.full.json").readText()
+        val service = com.admoai.sdk.network.AdMoaiApiServiceImpl(
+            com.admoai.sdk.config.SDKConfig(baseUrl = "https://api.tenant.example.invalid/", apiVersion = "2025-11-01"),
+            io.ktor.client.engine.mock.MockEngine {
+                respond(
+                    body,
+                    io.ktor.http.HttpStatusCode.OK,
+                    io.ktor.http.headersOf(
+                        io.ktor.http.HttpHeaders.ContentType to listOf("application/json"),
+                        // the golden form expires at 2026-11-12T15:15:00Z: 15 minutes after this
+                        io.ktor.http.HttpHeaders.Date to listOf("Thu, 12 Nov 2026 15:00:00 GMT")
+                    )
+                )
+            },
+            elapsedRealtime = { 7_000L }
+        )
+        val response = kotlinx.coroutines.runBlocking {
+            service.requestAds(
+                com.admoai.sdk.model.request.DecisionRequest(
+                    placements = listOf(com.admoai.sdk.model.request.Placement(key = "home_feed"))
+                )
+            ).first()
+        }
+        val form = response.data!!.first().creatives.first().interactiveExperience
+            as InteractiveExperience.LeadGeneration
+        assertEquals(7_000L + fifteenMinutes, form.deadlineElapsedRealtimeMillis)
     }
 }
