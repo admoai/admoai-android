@@ -2521,6 +2521,14 @@ object LeadForms : LeadFormHost {
         controllers.remove(controller.formInstanceId)
     }
 
+    /**
+     * The creative left for good (its screen finished, or its item was removed), never on a
+     * rotation: close its form and free its WebView, unless the lead is being sent.
+     */
+    fun release(controller: LeadFormController) {
+        if (controller.state.value != LeadFormState.Submitting) close(controller)
+    }
+
     // The form asks to close: its close button, "Not now", Back on its first stage, or after sending.
     override fun onRequestClose(controller: LeadFormController) = close(controller)
 
@@ -2561,6 +2569,7 @@ import android.widget.ProgressBar
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.admoai.sdk.interactive.FormPresentation
@@ -2569,21 +2578,35 @@ import com.admoai.sdk.interactive.LeadFormState
 import com.admoai.sdk.model.response.Creative
 import kotlinx.coroutines.launch
 
-/** Binds a Lead Generation creative in a list or screen. Call it when the creative is on screen. */
-fun bindFullScreenLeadCreative(context: Context, creativeView: View, creative: Creative) {
+/**
+ * Binds a Lead Generation creative, once per creative. Call it from your own visibility callback,
+ * when the creative is really on screen (as for any impression). When its screen finishes for good,
+ * call LeadForms.release(controller) with the controller it returned.
+ */
+fun bindFullScreenLeadCreative(
+    owner: LifecycleOwner,
+    context: Context,
+    creativeView: View,
+    creative: Creative
+): LeadFormController? {
     val controller = LeadForms.controllerFor(creative, FormPresentation.FULL_SCREEN)
     if (controller == null) {
         creativeView.visibility = View.GONE // unsupported here: a tap would lead nowhere
-        return
+        return null
     }
     LeadForms.onScreen(controller, creative)
     creativeView.setOnClickListener {
         if (LeadForms.tap(controller, creative)) {
             context.startActivity(LeadFormActivity.intent(context, controller.formInstanceId))
-        } else {
-            creativeView.visibility = View.GONE // expired or closed: the creative's normal fallback
         }
     }
+    // Once the form closed, expired or failed for good, the creative goes away: its tap would open nothing.
+    owner.lifecycleScope.launch {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            controller.state.collect { if (LeadForms.ended(it)) creativeView.visibility = View.GONE }
+        }
+    }
+    return controller
 }
 
 class LeadFormActivity : ComponentActivity() {
@@ -2671,8 +2694,14 @@ class LeadFormActivity : ComponentActivity() {
 }
 ```
 
-Declare the Activity in your manifest as you would any other:
-`<activity android:name=".LeadFormActivity" android:exported="false" />`.
+Register `App` as your application class (or move its three calls into the `Application` class you
+already have) and declare the Activity, in `AndroidManifest.xml`:
+
+```xml
+<application android:name=".App">
+    <activity android:name=".LeadFormActivity" android:exported="false" />
+</application>
+```
 
 **3b. Inline (Jetpack Compose).** The form replaces the creative inside its card. Inline, the form
 draws **no close button of its own**, so the card always offers one.
@@ -2680,6 +2709,9 @@ draws **no close button of its own**, so the card always offers one.
 ```kotlin
 package com.example.leadforms
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -2702,10 +2734,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.admoai.sdk.interactive.FormPresentation
 import com.admoai.sdk.interactive.LeadFormController
@@ -2719,17 +2753,39 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
     val state by controller.state.collectAsState()
     var tapped by remember(controller) { mutableStateOf(false) }
 
-    LaunchedEffect(controller) { LeadForms.onScreen(controller, creative) }
+    // "On screen" means at least half of the card is inside the visible viewport, with the app started.
+    var inViewport by remember(controller) { mutableStateOf(false) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val onScreen = inViewport && lifecycle.isAtLeast(Lifecycle.State.STARTED)
+
+    // The impression and the prewarm wait until the card is really on screen.
+    LaunchedEffect(controller, onScreen) { if (onScreen) LeadForms.onScreen(controller, creative) }
+
+    // A card that leaves for good (not a rotation) before its form was opened frees its WebView.
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(controller) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true && !tapped) LeadForms.release(controller)
+        }
+    }
 
     if (LeadForms.ended(state)) return // closed, expired or failed for good: the card is gone
 
     val formShown = state == LeadFormState.ReadyToShow || state == LeadFormState.Visible ||
         state == LeadFormState.Submitting || state is LeadFormState.Submitted
 
-    // While the form is shown, the system back button goes to the form first.
-    BackHandler(enabled = formShown) { controller.handleBack() }
+    // After the tap, the system back button goes to the form first; while the form is not shown
+    // (loading, failed) the press closes it.
+    BackHandler(enabled = tapped) {
+        if (!controller.handleBack()) LeadForms.release(controller)
+    }
 
-    Column {
+    Column(
+        Modifier.onGloballyPositioned { coordinates ->
+            val visible = coordinates.boundsInWindow() // clipped by every scrolling ancestor
+            inViewport = coordinates.size.height > 0 && visible.height >= coordinates.size.height / 2f
+        }
+    ) {
         if (formShown) {
             // Inline, closing is the card's job (never while the lead is being sent).
             TextButton(
@@ -2741,7 +2797,7 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
                 factory = { controller.view().also { (it.parent as? ViewGroup)?.removeView(it) } },
                 modifier = Modifier.fillMaxWidth().height(560.dp)
             )
-            ReportVisibility(controller)
+            ReportVisibility(controller, onScreen)
         } else {
             Box(
                 Modifier.clickable(enabled = !tapped || state is LeadFormState.Failed) {
@@ -2764,24 +2820,19 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
     }
 }
 
-/** Tells the form it is on screen while this card is composed and the app is in the foreground. */
+/** Tells the form whether it is really on screen: inside the viewport, with the app in the foreground. */
 @Composable
-private fun ReportVisibility(controller: LeadFormController) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(controller, lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> controller.setVisible(true)
-                Lifecycle.Event.ON_STOP -> controller.setVisible(false)
-                else -> Unit
-            }
-        }
-        lifecycle.addObserver(observer) // delivers ON_START at once when already started
-        onDispose {
-            lifecycle.removeObserver(observer)
-            controller.setVisible(false)
-        }
+private fun ReportVisibility(controller: LeadFormController, onScreen: Boolean) {
+    DisposableEffect(controller, onScreen) {
+        controller.setVisible(onScreen)
+        onDispose { controller.setVisible(false) }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 ```
 
@@ -2877,8 +2928,9 @@ At most **two forms are loaded and hidden at once** per app. A third `prepare()`
 starts by itself, in order, as soon as one of the two is shown, ends or is disposed. A tap on a
 waiting form loads it at once.
 
-Dispose a prepared form you no longer need, for example when its card scrolls away for good. The
-form holds a WebView and one of the two places.
+Close a prepared form you no longer need, for example when its screen finishes or its item is
+removed for good (`LeadForms.release` in the Quick start; never on a rotation, never while
+`Submitting`). The form holds a WebView and one of the two places.
 
 ### Step 4: the tap
 
