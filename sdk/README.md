@@ -2925,8 +2925,8 @@ Nothing is shown and no value is read. Call it when the creative becomes visible
 does nothing. Prewarming is optional: `open()` prepares the form when it has not been prepared.
 
 At most **two forms are loaded and hidden at once** per app. A third `prepare()` waits, and it
-starts by itself, in order, as soon as one of the two is shown, ends or is disposed. A tap on a
-waiting form loads it at once.
+starts by itself, in order, as soon as one of the two is shown, fails, ends or is disposed. A tap on
+a waiting form loads it at once.
 
 Close a prepared form you no longer need, for example when its screen finishes or its item is
 removed for good (`LeadForms.release` in the Quick start; never on a rotation, never while
