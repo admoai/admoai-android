@@ -463,4 +463,28 @@ class BridgeProtocolTest {
         s.encode("initialize", initialize)
         assertTrue(s.hasExchanged("initialize"))
     }
+
+    @Test
+    fun `the handshake deadlines are the contract's`() {
+        val fixture = Json.parseToJsonElement(read("handshake-deadlines.json")).jsonObject
+        val bridge = Json.parseToJsonElement(
+            File("src/main/resources/com/admoai/sdk/interactive/contract/bridge-messages.json").readText()
+        ).jsonObject
+        val sdk = mapOf(
+            "bridgeReadyTimeoutMs" to BridgeContract.bridgeReadyTimeoutMs,
+            "preparedTimeoutMs" to BridgeContract.preparedTimeoutMs,
+            "activatedTimeoutMs" to BridgeContract.activatedTimeoutMs,
+            "prefillAppliedTimeoutMs" to BridgeContract.prefillAppliedTimeoutMs
+        )
+        val keys = fixture.getValue("deadlines").jsonArray.map { it.jsonObject.getValue("key").jsonPrimitive.content }
+        assertEquals(sdk.keys, keys.toSet())
+        keys.forEach { key ->
+            assertEquals(key, bridge.getValue(key).jsonPrimitive.content.toLong(), sdk.getValue(key))
+            assertTrue(key, sdk.getValue(key) > 0)
+        }
+        val outcome = fixture.getValue("outcome").jsonObject
+        assertEquals(outcome.getValue("errorCode").jsonPrimitive.content, BridgeContract.handshakeTimeoutErrorCode)
+        assertEquals("true", outcome.getValue("retryable").jsonPrimitive.content)
+        assertTrue(BridgeProtocol.retryable(BridgeContract.handshakeTimeoutErrorCode, true))
+    }
 }

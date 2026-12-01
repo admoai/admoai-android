@@ -242,6 +242,21 @@ internal interface BridgeContract {
     /** The `value` of each gender option of the catalog. */
     val genderOptions: Set<String>
 
+    /** From starting to load the form page until a valid `bridge_ready` arrives, in milliseconds. */
+    val bridgeReadyTimeoutMs: Long
+
+    /** From sending `initialize` or `retry_prepare` until `prepared` or `prepare_failed`, in milliseconds. */
+    val preparedTimeoutMs: Long
+
+    /** From sending `activate` until `activated` or `prepare_failed`, in milliseconds. */
+    val activatedTimeoutMs: Long
+
+    /** From sending `prefill` until `prefill_applied`, in milliseconds. */
+    val prefillAppliedTimeoutMs: Long
+
+    /** The error code a missed handshake deadline ends in; the catalog says whether it is retryable. */
+    val handshakeTimeoutErrorCode: String
+
     companion object : BridgeContract {
         override val maxHiddenPreparedForms: Int by lazy {
             BridgeProtocol.bridge.getValue("maxHiddenPreparedForms").jsonPrimitive.int()
@@ -262,6 +277,20 @@ internal interface BridgeContract {
             }.toSet()
         }
 
+        override val bridgeReadyTimeoutMs: Long by lazy { long("bridgeReadyTimeoutMs") }
+
+        override val preparedTimeoutMs: Long by lazy { long("preparedTimeoutMs") }
+
+        override val activatedTimeoutMs: Long by lazy { long("activatedTimeoutMs") }
+
+        override val prefillAppliedTimeoutMs: Long by lazy { long("prefillAppliedTimeoutMs") }
+
+        override val handshakeTimeoutErrorCode: String by lazy {
+            BridgeProtocol.bridge.getValue("handshakeTimeoutErrorCode").jsonPrimitive.content
+        }
+
+        private fun long(key: String): Long = BridgeProtocol.bridge.getValue(key).jsonPrimitive.content.toLong()
+
         private fun JsonPrimitive.int(): Int = intOrNull ?: throw IllegalStateException("not an int")
     }
 }
@@ -273,8 +302,12 @@ internal fun newChannel(): String = BridgeProtocol.newChannel()
 internal sealed class Received {
     class Accepted(val type: String, val payload: JsonObject) : Received()
 
-    /** [reason] is a fixed string; it never carries any part of the refused message. */
-    class Refused(val reason: String) : Received()
+    /**
+     * [reason] is a fixed string; it never carries any part of the refused message. [type] is the
+     * contract's name of the refused message when its envelope was valid and the type is one the
+     * contract defines (so a refused `bridge_ready` can end the form), else null.
+     */
+    class Refused(val reason: String, val type: String? = null) : Received()
 }
 
 /**
@@ -333,8 +366,12 @@ internal class BridgeSession(private val instanceId: String, private val channel
         if (chan != channel) return Received.Refused("wrong_channel")
         val spec = BridgeProtocol.spec(type)
         if (spec == null || spec.direction != RUNTIME_TO_APP) return Received.Refused("unknown_type")
-        BridgeProtocol.firstPayloadFault(spec, payload)?.let { return Received.Refused("bad_payload:$it") }
-        if (spec.after.isNotEmpty() && spec.after.none { it in exchanged }) return Received.Refused("out_of_order")
+        BridgeProtocol.firstPayloadFault(spec, payload)?.let { return Received.Refused("bad_payload:$it", type) }
+        if (spec.after.isNotEmpty() &&
+            spec.after.none { it in exchanged }
+        ) {
+            return Received.Refused("out_of_order", type)
+        }
         when (type) {
             SUBMITTING -> submissionUnanswered = true
 

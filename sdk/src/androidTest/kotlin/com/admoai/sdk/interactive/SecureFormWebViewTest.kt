@@ -14,7 +14,9 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -132,7 +134,7 @@ class SecureFormWebViewTest {
             )
         )
         var url: String? = null
-        onMain { url = (transport.view as android.webkit.WebView).url }
+        onMain { url = transport.webView.url }
         assertEquals("$launchBase/form.html$fragment", url)
     }
 
@@ -161,7 +163,7 @@ class SecureFormWebViewTest {
         // The page answers nothing: it was asked to navigate. The view must report the refusal.
         awaitBlocked()
         var url: String? = null
-        onMain { url = (transport.view as android.webkit.WebView).url }
+        onMain { url = transport.webView.url }
         assertEquals("$launchBase/form.html$fragment", url)
         assertTrue(requests.toString(), requests.none { it.contains("other.appassets.example") })
         assertEquals("still reported once", 1, blocks.get())
@@ -175,7 +177,7 @@ class SecureFormWebViewTest {
         onMain { transport.send("post") }
         Thread.sleep(2000)
         var url: String? = null
-        onMain { url = (transport.view as android.webkit.WebView).url }
+        onMain { url = transport.webView.url }
         assertEquals("$launchBase/form.html$fragment", url)
         assertEquals(1, blocks.get())
         assertTrue(requests.toString(), requests.none { it.contains("frame.html") })
@@ -229,7 +231,7 @@ class SecureFormWebViewTest {
     fun `the form view is locked down`() {
         createView()
         onMain {
-            val s = (transport.view as android.webkit.WebView).settings
+            val s = transport.webView.settings
             assertFalse(s.allowFileAccess)
             assertFalse(s.allowContentAccess)
             assertFalse(s.domStorageEnabled)
@@ -252,5 +254,20 @@ class SecureFormWebViewTest {
         assertEquals("no post reaches the app after destroy", after, received.size)
         assertNull(transport.view.parent)
         assertNotNull(received.find { it == "tick" })
+    }
+
+    @Test
+    @JvmName("scenario_a_renewed_view_keeps_its_place_and_reaches_the_form_again")
+    fun `a renewed view keeps its place and reaches the form again`() {
+        loadForm()
+        val held = transport.view
+        val first = transport.webView
+        received.clear()
+        onMain { transport.renew() }
+        assertSame(held, transport.view)
+        assertSame(parent, transport.view.parent)
+        assertNotSame(first, transport.webView)
+        await(2) { transport.load("$launchBase/form.html$fragment") }
+        assertTrue(received.contains("hello"))
     }
 }

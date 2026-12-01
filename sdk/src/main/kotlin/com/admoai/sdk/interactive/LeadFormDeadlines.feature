@@ -1,0 +1,31 @@
+Feature: A form's deadline follows the server's clock, not the device's
+  As an ad-viewer
+  I want a fresh form to open and an old one to close, whatever my phone's clock says
+  So that a wrong date on my device never hides a form I can use or keeps one the advertiser has ended
+
+  As a publisher's tech team
+  I want the deadline measured from the moment the decision response arrived
+  So that the form's expiry is predictable without any clock handling in my app
+
+  The time left is the descriptor's expiry minus the response's Date header, counted from the
+  arrival on the monotonic clock.
+
+  Scenario: a form's deadline is measured on the server's clock
+    Given a decision response with a Lead Generation form that expires 15 minutes after the server's time
+    When the SDK receives it
+    Then the form's deadline is 15 minutes after the moment it arrived
+
+  Scenario: a device clock set wrong does not change the deadline
+    Given the same response received on a device whose clock is a day off
+    When the SDK receives it
+    Then the form's deadline is the same
+
+  Scenario: without the server's time the device clock decides
+    Given a response without a Date header, or with one that cannot be read, or on a device without a monotonic clock
+    When the SDK receives it
+    Then no deadline is set and the expiry is judged on the device clock
+
+  Scenario: a response without a Lead Generation form is left as it is
+    Given a decision response whose creatives carry no Lead Generation form
+    When the SDK receives it
+    Then nothing is changed and nothing fails

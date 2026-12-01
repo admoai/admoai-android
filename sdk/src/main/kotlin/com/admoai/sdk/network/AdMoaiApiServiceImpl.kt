@@ -6,6 +6,7 @@ import com.admoai.sdk.exception.AdMoaiException
 import com.admoai.sdk.exception.AdMoaiNetworkException
 import com.admoai.sdk.exception.AdMoaiValidationException
 import com.admoai.sdk.interactive.CredentialRedaction
+import com.admoai.sdk.interactive.LeadFormDeadlines
 import com.admoai.sdk.model.request.DecisionRequest
 import com.admoai.sdk.model.response.DecisionResponse
 import io.ktor.client.*
@@ -42,7 +43,15 @@ internal fun deprecationWarningMessage(deprecated: String?, sunset: String?): St
 internal class AdMoaiApiServiceImpl(
     private val sdkConfig: SDKConfig,
     private val engine: HttpClientEngine?,
-    private val logWarning: ((String) -> Unit)? = null
+    private val logWarning: ((String) -> Unit)? = null,
+    /** The monotonic clock Lead Generation deadlines are stamped on; null when the platform has none. */
+    private val elapsedRealtime: () -> Long? = {
+        try {
+            android.os.SystemClock.elapsedRealtime()
+        } catch (_: Throwable) {
+            null
+        }
+    }
 ) : AdMoaiApiService,
     Closeable {
 
@@ -121,6 +130,7 @@ internal class AdMoaiApiServiceImpl(
             }
 
             val response: DecisionResponse = httpResponse.body()
+            LeadFormDeadlines.stamp(response, httpResponse.headers[HttpHeaders.Date], elapsedRealtime)
 
             emit(response)
         } catch (e: CancellationException) {
@@ -185,10 +195,16 @@ internal class AdMoaiApiServiceImpl(
             // A 3xx is the engine's answer, not a hop to take: a click is recorded before the
             // `302` is written, so the redirect is as much an acceptance as a `2xx`.
             if (!response.status.isSuccess() && response.status.value !in 300..399) {
-                throw AdMoaiNetworkException("Tracking request failed with status ${response.status}")
+                throw AdMoaiNetworkException(
+                    "Tracking request failed with status ${response.status}",
+                    statusCode = response.status.value
+                )
             }
             emit(Unit)
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: AdMoaiNetworkException) {
+            // Already typed, with the status a caller decides a retry on.
             throw e
         } catch (e: Exception) {
             throw AdMoaiNetworkException("Tracking request failed: ${e.message}", e)

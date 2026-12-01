@@ -263,6 +263,15 @@ class InteractiveExperienceOptInTest {
         assertFalse(wire(built).contains("interactiveExperience"))
     }
 
+    @Test
+    fun `the app can read back whether it opted in`() {
+        assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
+        Admoai.getInstance().enableInteractiveExperiences(provider(StandardAttributeKey.EMAIL))
+        assertTrue(Admoai.getInstance().interactiveExperiencesEnabled)
+        Admoai.getInstance().disableInteractiveExperiences()
+        assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
+    }
+
     private companion object {
         const val SECRET = "secret-value-xyz"
     }

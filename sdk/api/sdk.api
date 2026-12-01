@@ -26,6 +26,7 @@ public final class com/admoai/sdk/Admoai {
 	public final fun getDeviceConfig ()Lcom/admoai/sdk/config/DeviceConfig;
 	public final fun getHttpRequestData (Lcom/admoai/sdk/model/request/DecisionRequest;)Lcom/admoai/sdk/network/AdmoaiHttpRequest;
 	public static final fun getInstance ()Lcom/admoai/sdk/Admoai;
+	public final fun getInteractiveExperiencesEnabled ()Z
 	public final fun getSessionId ()Ljava/lang/String;
 	public final fun getUserConfig ()Lcom/admoai/sdk/config/UserConfig;
 	public static final fun initialize (Lcom/admoai/sdk/config/SDKConfig;)V

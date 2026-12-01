@@ -1,18 +1,30 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.admoai.sdk.interactive
 
 import android.content.Context
 import android.view.View
 import com.admoai.sdk.Admoai
 import com.admoai.sdk.config.SDKConfig
+import com.admoai.sdk.exception.AdMoaiNetworkException
 import com.admoai.sdk.model.response.Creative
 import com.admoai.sdk.model.response.InteractiveExperience
+import com.admoai.sdk.network.AdMoaiApiService
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -220,6 +232,7 @@ class LeadFormControllerTest {
             )
         )
         // The same SDK does hand out a controller for a usable descriptor, wired to the form's origin.
+        sdk.leadFormScheduler = scheduler
         var origin: String? = null
         sdk.leadFormTransportFactory = { _, o ->
             origin = o
@@ -955,5 +968,243 @@ class LeadFormControllerTest {
             beacons
         )
         assertTrue(beacons.none { it == impression || it == click })
+    }
+
+    // --- SDK fix round (2026-12-01) ---------------------------------------------------------------
+
+    private fun event(name: String): String {
+        val base = parse(File("$root/runtime-to-app/event.json").readText())
+        return JsonObject(base + ("payload" to JsonObject(mapOf("name" to JsonPrimitive(name))))).toString()
+    }
+
+    @Test
+    fun `a page that never says it is ready fails for now and a retry loads it again`() {
+        val c = controller()
+        c.prepare()
+        scheduler.advance(BridgeContract.bridgeReadyTimeoutMs)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+
+        c.retry()
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        assertEquals(2, transport.loads.size)
+        assertEquals(transport.loads[0], transport.loads[1])
+        assertEquals(1, factoryCalls)
+        page("bridge-ready")
+        page("prepared")
+        assertEquals(LeadFormState.Prepared, c.state.value)
+    }
+
+    @Test
+    fun `a form that never answers a step fails for now and keeps the viewer's tap`() {
+        val c = controller()
+        prepared(c)
+        c.open()
+        assertEquals(LeadFormState.Activating, c.state.value)
+        scheduler.advance(BridgeContract.activatedTimeoutMs - 1)
+        assertEquals(LeadFormState.Activating, c.state.value)
+        scheduler.advance(1)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+
+        c.retry()
+        page("bridge-ready")
+        page("prepared")
+        assertEquals(LeadFormState.Activating, c.state.value)
+        assertEquals(2, sentOf("activate").size)
+        // The reload is the SDK's own: the page's second bridge_ready after activation is not a "reload" failure.
+        page("activated")
+        page("prefill-applied")
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+    }
+
+    @Test
+    fun `a prefill the form never applies fails for now`() {
+        val c = controller()
+        prepared(c)
+        c.open()
+        page("activated")
+        assertEquals(1, sentOf("prefill").size)
+        scheduler.advance(BridgeContract.prefillAppliedTimeoutMs)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+    }
+
+    @Test
+    fun `a tap after a failure that can be retried retries and opens the form`() {
+        val c = controller()
+        c.prepare()
+        page("bridge-ready")
+        page("prepare-failed")
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+
+        c.open()
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        assertEquals(1, sentOf("retry_prepare").size)
+        page("prepared")
+        assertEquals(LeadFormState.Activating, c.state.value)
+        assertEquals(1, sentOf("activate").size)
+    }
+
+    @Test
+    fun `a form that recovers by itself after a failure is followed`() {
+        val c = controller()
+        prepared(c)
+        c.open()
+        page("prepare-failed")
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+        page("activated")
+        assertEquals(1, sentOf("prefill").size)
+        page("prefill-applied")
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+
+        val other = FakeTransport()
+        val c2 = controller(on = other)
+        c2.prepare()
+        other.page("bridge-ready")
+        other.page("prepare-failed")
+        other.page("prepared")
+        assertEquals(LeadFormState.Prepared, c2.state.value)
+    }
+
+    @Test
+    fun `a page whose bridge the SDK cannot speak ends the form`() {
+        val c = controller()
+        c.prepare()
+        pageRaw(File("$root/invalid/runtime-to-app/unknown-bridge-version.json").readText())
+        assertEquals(LeadFormState.Failed("bridge_error", false), c.state.value)
+        assertEquals(1, transport.destroyed)
+        // No deadline runs for a form that ended.
+        scheduler.advance(BridgeContract.bridgeReadyTimeoutMs * 2)
+        assertEquals(LeadFormState.Failed("bridge_error", false), c.state.value)
+    }
+
+    @Test
+    fun `a renderer lost before activation can be retried in a fresh view and keeps the tap`() {
+        val c = controller()
+        prepared(c)
+        c.open()
+        transport.gone()
+        assertEquals(LeadFormState.Failed("renderer_gone", true), c.state.value)
+        assertEquals(0, transport.destroyed)
+
+        c.retry()
+        assertEquals(1, transport.renewed)
+        assertEquals(2, transport.loads.size)
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        page("bridge-ready")
+        page("prepared")
+        assertEquals(LeadFormState.Activating, c.state.value)
+    }
+
+    @Test
+    fun `a form view that cannot be created ends the form without crashing the app`() {
+        val blank = mockk<View>(relaxed = true)
+        val c = LeadFormController(
+            descriptor = descriptor(),
+            presentation = FormPresentation.INLINE,
+            host = host,
+            transportFactory = { throw RuntimeException("WebView provider missing") },
+            clock = { now },
+            channel = channel,
+            valueProvider = emptyProvider(),
+            scheduler = scheduler,
+            blankView = { blank }
+        )
+        c.prepare()
+        assertEquals(LeadFormState.Failed("surface_unavailable", false), c.state.value)
+        assertSame(blank, c.view())
+        c.open()
+        c.retry()
+        assertEquals(LeadFormState.Failed("surface_unavailable", false), c.state.value)
+    }
+
+    @Test
+    fun `the website click is reported only when the website link was handed to the app`() {
+        val c = controller()
+        visible(c)
+        val websiteClick = LeadFormFixtures.eventUrl("website_cta_click")
+
+        // A form reopened on its confirmation sends no `submitted` in this session.
+        pageRaw(websiteRequest())
+        pageRaw(event("website_cta_click"))
+        assertTrue(host.links.isEmpty())
+        assertFalse(websiteClick in fired)
+
+        page("submitting")
+        page("submitted")
+        pageRaw(websiteRequest())
+        pageRaw(event("website_cta_click"))
+        pageRaw(event("website_cta_click"))
+        assertEquals(listOf(ExternalLinkPurpose.WEBSITE_CTA), host.links.map { it.first })
+        assertEquals(1, fired.count { it == websiteClick })
+    }
+
+    @Test
+    fun `a device clock set wrong neither expires a fresh form nor keeps an old one`() {
+        var monotonic = 10_000L
+        val d = descriptor(expires = 1_000_000L).also { it.deadlineElapsedRealtimeMillis = 50_000L }
+        now = 5_000_000L // the device clock is far past expiresAt
+        val c = LeadFormController(
+            descriptor = d,
+            presentation = FormPresentation.INLINE,
+            host = host,
+            transportFactory = { transport },
+            clock = { now },
+            channel = channel,
+            valueProvider = emptyProvider(),
+            scheduler = scheduler,
+            elapsedRealtime = { monotonic }
+        )
+        c.prepare()
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        assertEquals(1, transport.loads.size)
+
+        now = 0L // and a clock far behind keeps nothing open past the server's deadline
+        monotonic = 50_000L
+        c.open()
+        assertEquals(LeadFormState.Expired, c.state.value)
+    }
+
+    @Test
+    fun `a form that expires releases its view`() {
+        val c = controller()
+        prepared(c)
+        now = expiresAt
+        c.open()
+        assertEquals(LeadFormState.Expired, c.state.value)
+        assertEquals(1, transport.destroyed)
+        assertTrue(sentOf("activate").isEmpty())
+    }
+
+    @Test
+    fun `a form event is tried again when the network fails`() = runTest(StandardTestDispatcher()) {
+        Admoai.initialize(SDKConfig(baseUrl = "https://test.admoai.com", apiVersion = "2025-11-01"))
+        val sdk = Admoai.getInstance()
+        sdk.sdkScope = this
+        val warnings = mutableListOf<String>()
+        sdk.logSink = { message, _, _ -> warnings += message }
+        val api = mockk<AdMoaiApiService>(relaxed = true)
+        sdk.apiService = api
+        val failing = "https://track.example.invalid/failing"
+        val refused = "https://track.example.invalid/refused"
+        coEvery { api.fireTrackingUrl(failing) } returns flow { throw AdMoaiNetworkException("down", statusCode = 503) }
+        coEvery { api.fireTrackingUrl(refused) } returns flow { throw AdMoaiNetworkException("gone", statusCode = 404) }
+
+        sdk.fireFormEvent(failing)
+        runCurrent()
+        coVerify(exactly = 1) { api.fireTrackingUrl(failing) }
+        advanceTimeBy(1_000)
+        runCurrent()
+        coVerify(exactly = 2) { api.fireTrackingUrl(failing) }
+        advanceTimeBy(2_000)
+        runCurrent()
+        coVerify(exactly = 3) { api.fireTrackingUrl(failing) }
+        advanceUntilIdle()
+        coVerify(exactly = 3) { api.fireTrackingUrl(failing) }
+        // One warning, and never the URL.
+        assertEquals(1, warnings.count { it.contains("not delivered") })
+        assertFalse(warnings.any { it.contains("track.example") })
+
+        sdk.fireFormEvent(refused)
+        advanceUntilIdle()
+        coVerify(exactly = 1) { api.fireTrackingUrl(refused) }
     }
 }

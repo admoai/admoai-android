@@ -1,6 +1,7 @@
 package com.admoai.sdk
 
 import android.content.Context
+import android.view.View
 import androidx.annotation.VisibleForTesting
 import com.admoai.sdk.config.AppConfig
 import com.admoai.sdk.config.DeviceConfig
@@ -8,6 +9,7 @@ import com.admoai.sdk.config.DeviceSignals
 import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.config.UserConfig
 import com.admoai.sdk.exception.AdMoaiConfigurationException
+import com.admoai.sdk.exception.AdMoaiNetworkException
 import com.admoai.sdk.interactive.BridgeProtocol
 import com.admoai.sdk.interactive.BridgeTransport
 import com.admoai.sdk.interactive.FormPresentation
@@ -49,6 +51,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -158,6 +161,13 @@ class Admoai private constructor() {
         if (previous != null && previous !== valueProvider) disposeAllLeadForms()
     }
 
+    /**
+     * Whether the app opted in to Lead Generation ([enableInteractiveExperiences]) and has not opted
+     * out since. Requests declare support only while this is true and the device can host the form.
+     */
+    val interactiveExperiencesEnabled: Boolean
+        get() = leadFormValueProvider != null
+
     /** Turns the Lead Generation opt-in off: requests stop declaring support. */
     fun disableInteractiveExperiences() {
         leadFormValueProvider = null
@@ -201,17 +211,22 @@ class Admoai private constructor() {
         if (!BridgeProtocol.validInstanceId(descriptor.formInstanceId)) return null
         val origin = originOf(descriptor.launchUrl) ?: return null
         val factory = leadFormTransportFactory
+        // Only the application context is kept: a controller the app holds across a configuration
+        // change must not keep the Activity it was created from. The form view borrows its parent's
+        // context while attached (see SecureFormWebView).
+        val appContext = context.applicationContext ?: context
         val controller = LeadFormController(
             descriptor = descriptor,
             presentation = presentation,
             host = host,
-            transportFactory = { factory?.invoke(context, origin) ?: SecureFormWebView(context, origin) },
+            transportFactory = { factory?.invoke(appContext, origin) ?: SecureFormWebView(appContext, origin) },
             log = { log(it, LogLevel.DEBUG) },
             valueProvider = provider,
-            fireTracking = ::fireTracking,
+            fireTracking = ::fireFormEvent,
             scheduler = formScheduler(),
             registry = leadFormRegistry,
-            generation = generation
+            generation = generation,
+            blankView = { View(appContext) }
         )
         if (!leadFormRegistry.register(controller, generation)) {
             // The user changed or the app opted out while this controller was being created.
@@ -244,9 +259,9 @@ class Admoai private constructor() {
 
     private fun applyConfiguration(newConfig: SDKConfig) {
         this.sdkConfig = newConfig
-        this.apiService = AdMoaiApiServiceImpl(newConfig, newConfig.networkClientEngine) { message ->
+        this.apiService = AdMoaiApiServiceImpl(newConfig, newConfig.networkClientEngine, logWarning = { message ->
             log(message, LogLevel.WARNING)
-        }
+        })
         // Always `engine = null`: the dispatcher must own a private engine. Reusing
         // networkClientEngine would inherit a publisher-preconfigured OkHttp client's
         // cookie jar, cache and logging interceptors — voiding the isolation (and
@@ -493,6 +508,39 @@ class Admoai private constructor() {
     }
 
     /**
+     * Fires a Lead Generation form event (form open, form start, Website click) the form's activation
+     * authorized. Up to [FORM_EVENT_ATTEMPTS] attempts, at once and then after 1 s and 2 s, retrying
+     * only a network failure or a 5xx; any other answer counts as delivered. The engine counts each
+     * event once per form instance, so a retry never counts twice. Never logs the URL.
+     */
+    internal fun fireFormEvent(url: String) {
+        val currentApiService = apiService ?: return
+        if (!isAbsoluteHttpUrl(url)) {
+            log("Tracking URL rejected: not an absolute http(s) URL", LogLevel.WARNING)
+            return
+        }
+        beaconObserver?.invoke(url)
+        sdkScope.launch {
+            for (attempt in 1..FORM_EVENT_ATTEMPTS) {
+                val retry = try {
+                    currentApiService.fireTrackingUrl(url).collect {}
+                    false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AdMoaiNetworkException) {
+                    val status = e.statusCode
+                    status == null || status >= 500
+                } catch (_: Exception) {
+                    true
+                }
+                if (!retry) return@launch
+                if (attempt < FORM_EVENT_ATTEMPTS) delay(FORM_EVENT_BACKOFF_MS * attempt)
+            }
+            log("Lead form event not delivered after $FORM_EVENT_ATTEMPTS attempts", LogLevel.WARNING)
+        }
+    }
+
+    /**
      * Fires the custom_event Journey completion beacon for [key] verbatim. Quiet by design: a no-op
      * when there are no completions (normal ads and final_stage serves carry none); warns only on a
      * key-miss against a non-empty list, and when firing with a null apiVersion (billing-critical —
@@ -723,6 +771,12 @@ class Admoai private constructor() {
     enum class LogLevel { DEBUG, INFO, WARNING, ERROR }
 
     companion object {
+        /** Attempts per Lead Generation form event, the same in every Admoai SDK. */
+        internal const val FORM_EVENT_ATTEMPTS = 3
+
+        /** Wait before the second attempt; the third waits twice as long. */
+        internal const val FORM_EVENT_BACKOFF_MS = 1_000L
+
         @Volatile private var instance: Admoai? = null
         private val singletonMutex = Mutex()
         private var isSdkInitialized = false
@@ -769,6 +823,9 @@ class Admoai private constructor() {
             synchronized(singletonMutex) {
                 if (instance == null) {
                     instance = Admoai()
+                } else {
+                    // Publishers re-initialize at logout and account switch: no open form may outlive it.
+                    instance!!.disposeAllLeadForms()
                 }
                 instance!!.applyConfiguration(immutableSdkConfig)
                 instance!!.clearSessionId()

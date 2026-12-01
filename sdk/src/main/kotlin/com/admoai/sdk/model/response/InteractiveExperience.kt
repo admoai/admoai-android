@@ -17,6 +17,15 @@ sealed class InteractiveExperience {
         internal val launchUrl: String,
         internal val preparationToken: String
     ) : InteractiveExperience() {
+        /**
+         * The deadline on the monotonic clock (`SystemClock.elapsedRealtime`), stamped when the
+         * decision response was received: the time left by the server's own clock (its `Date`
+         * header) added to the moment of arrival. Null when the response carried no `Date`
+         * header; then [expiresAtEpochMillis] is judged against the device clock.
+         */
+        @Volatile
+        internal var deadlineElapsedRealtimeMillis: Long? = null
+
         override fun equals(other: Any?): Boolean = other is LeadGeneration &&
             formId == other.formId &&
             formInstanceId == other.formInstanceId &&

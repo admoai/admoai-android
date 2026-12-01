@@ -67,3 +67,9 @@ Feature: The form runs in a WebView that only the form's own origin can talk to
     When the view is destroyed
     Then later posts from the page reach nothing
     And the view is detached from its parent
+
+  Scenario: a renewed view keeps its place and reaches the form again
+    Given a form view whose page has posted a message
+    When the view is renewed and the form is loaded again
+    Then the app still holds the same view in the same parent
+    And the reloaded page reaches the app

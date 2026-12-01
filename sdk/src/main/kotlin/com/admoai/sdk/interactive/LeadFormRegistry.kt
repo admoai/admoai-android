@@ -53,6 +53,15 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
         detached
     }
 
+    /**
+     * A hidden place may have freed: starts the controller that has waited longest to prepare, if
+     * any. Called on the main thread by a controller that was shown, ended or disposed.
+     */
+    fun placeFreed() {
+        val next = live().filter { it.isWaitingToPrepare }.minByOrNull { it.waitingSince } ?: return
+        next.resumeWaitingPrepare()
+    }
+
     /** Forgets every controller without disposing them. */
     fun clear() = synchronized(controllers) { controllers.clear() }
 

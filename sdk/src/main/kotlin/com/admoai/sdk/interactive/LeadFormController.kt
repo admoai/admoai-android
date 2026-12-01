@@ -40,6 +40,12 @@ internal interface BridgeTransport {
      */
     fun setOnLoadFailed(listener: (httpStatus: Int?) -> Unit)
 
+    /**
+     * Replaces a surface whose renderer is gone with a fresh one behind the same [view], so a retry
+     * can load the form again. Listeners stay registered.
+     */
+    fun renew()
+
     fun destroy()
 }
 
@@ -73,9 +79,16 @@ internal object MainLooperScheduler : LeadFormScheduler {
  * The app still renders the creative, fires its impression and its single click. The controller
  * never fires a click, never fetches another ad and never shows a stale form.
  *
- * Typical use: [prepare] while the creative is on screen, [open] when the viewer taps, add [view] to
- * the screen, call [setVisible] with `true` once it is actually shown (and with `false` when it is
- * hidden again), and [dispose] when the form goes away, whatever the reason.
+ * Typical use: [prepare] while the creative is on screen; on the viewer's tap call [open], read
+ * [state], and fire the creative's click only when the state is not [LeadFormState.Expired],
+ * [LeadFormState.Disposed] or a [LeadFormState.Failed] that cannot be retried; add [view] to the
+ * screen once the state is [LeadFormState.ReadyToShow], call [setVisible] with `true` once it is
+ * actually shown (and with `false` when it is hidden again), and [dispose] when the form goes away,
+ * whatever the reason.
+ *
+ * Every step of the handshake with the form's page has a deadline from the shared contract. A
+ * missed deadline ends in a retryable [LeadFormState.Failed]; [retry] (or the viewer's next tap
+ * through [open]) loads the page again in the same view, and a tap already made is kept.
  *
  * Not thread-safe: call every method from the main thread. The form's messages are delivered on the
  * main thread too.
@@ -84,8 +97,8 @@ class LeadFormController internal constructor(
     private val descriptor: InteractiveExperience.LeadGeneration,
     /** How the app shows the form; told to the form so it draws its own close button only full screen. */
     val presentation: FormPresentation,
-    private val host: LeadFormHost,
-    private val transportFactory: () -> BridgeTransport,
+    host: LeadFormHost,
+    transportFactory: () -> BridgeTransport,
     private val clock: () -> Long = System::currentTimeMillis,
     private val channel: String = newChannel(),
     private val log: (String) -> Unit = {},
@@ -94,12 +107,27 @@ class LeadFormController internal constructor(
     private val scheduler: LeadFormScheduler,
     private val registry: LeadFormRegistry? = null,
     private val generation: Long = 0L,
-    private val contract: BridgeContract = BridgeContract
+    private val contract: BridgeContract = BridgeContract,
+    /** A view to hand out when no secure surface could be created (null: [view] throws instead). */
+    private val blankView: (() -> View)? = null,
+    /** The monotonic clock a stamped deadline is judged on. */
+    private val elapsedRealtime: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
-    private val session = BridgeSession(descriptor.formInstanceId, channel)
+    // Released on dispose, so a controller the app keeps never keeps the host or the factory's context.
+    private var host: LeadFormHost? = host
+    private var transportFactory: (() -> BridgeTransport)? = transportFactory
+
+    private var session = BridgeSession(descriptor.formInstanceId, channel)
     private val mutableState = MutableStateFlow<LeadFormState>(LeadFormState.Idle)
     private var transport: BridgeTransport? = null
+    private var surfaceUnavailable = false
 
+    /** The form ended and its surface was destroyed: no new one is ever created for it. */
+    private var transportReleased = false
+    private var fallbackView: View? = null
+
+    /** The viewer tapped (the app called [open]); kept across retries until the form is activated. */
+    private var openRequested = false
     private var pendingOpen = false
     private var visibleRequested = false
     private var visibleOnWire = false
@@ -107,13 +135,21 @@ class LeadFormController internal constructor(
     private var activateSent = false
     private var activatedReceived = false
     private var submittedReceived = false
+    private var websiteLinkHanded = false
     private var pageMessageReceived = false
     private var disposed = false
-    private var rendererGone = false
-    private var pageLoadFailed = false
-    private var deferred = false
+
+    /** The next [retry] loads the page again (it never arrived, a deadline passed, or its renderer is gone). */
+    private var reloadOnRetry = false
+    private var renewOnRetry = false
     private var loadStarted = false
     private var everVisible = false
+
+    /** Waiting for a hidden place (see [LeadFormRegistry.placeFreed]); [waitingSince] orders the queue. */
+    internal var isWaitingToPrepare = false
+        private set
+    internal var waitingSince = 0L
+        private set
 
     private var requested: Set<StandardAttributeKey> = emptySet()
     private var events: Map<String, String> = emptyMap()
@@ -122,6 +158,8 @@ class LeadFormController internal constructor(
     private var prefillDone = true
     private var cancelLookupTimer: (() -> Unit)? = null
     private var lookupDeadline = 0L
+    private var cancelDeadline: (() -> Unit)? = null
+    private var deadlineId = 0
 
     /** True once a user change or opt-out invalidated this controller: it must release no value. */
     private fun stale(): Boolean = registry?.isCurrent(generation) == false
@@ -131,7 +169,7 @@ class LeadFormController internal constructor(
 
     /**
      * True while this form holds a loaded hidden view that has never been shown: it counts toward
-     * the hidden bound. A form that ended (failed for good or expired) has lost its view and frees its place.
+     * the hidden bound. A form that ended has lost its view and frees its place.
      */
     internal val countsAsHiddenPrepared: Boolean
         get() = !disposed && loadStarted && !everVisible && !ended
@@ -143,55 +181,94 @@ class LeadFormController internal constructor(
     val formInstanceId: String = descriptor.formInstanceId
 
     /**
-     * The view that shows the form. The same view for the controller's whole life. It loads nothing
-     * by itself: [prepare] or [open] does. Throws [IllegalStateException] after [dispose].
+     * The view that shows the form: the same view for the controller's whole life, also across a
+     * retry. It loads nothing by itself: [prepare] or [open] does. Throws [IllegalStateException]
+     * after [dispose].
      */
     fun view(): View {
         check(!disposed) { "The controller was disposed" }
-        return ensureTransport().view ?: throw IllegalStateException("The form has no view")
+        ensureTransport()?.view?.let { return it }
+        fallbackView?.let { return it }
+        val blank = blankView?.invoke() ?: throw IllegalStateException("The form has no view")
+        fallbackView = blank
+        return blank
     }
 
-    /** Loads the form hidden and prepares it, so a later [open] is quick. Safe to repeat. */
+    /**
+     * Loads the form hidden and prepares it, so a later [open] is quick. Safe to repeat. When two
+     * other forms are already loaded and hidden, this one waits and starts as soon as a place frees
+     * (one of them is shown, ends or is disposed); [open] never waits.
+     */
     fun prepare() = prepare(force = false)
 
     private fun prepare(force: Boolean) {
         if (disposed || mutableState.value != LeadFormState.Idle) return
         if (expired()) {
-            mutableState.value = LeadFormState.Expired
+            expire()
             return
         }
         if (!force && registry?.mayPrepare(this) == false) {
-            // Too many hidden forms are loaded: stay idle; the viewer's tap loads this one anyway.
-            deferred = true
+            if (!isWaitingToPrepare) {
+                isWaitingToPrepare = true
+                waitingSince = ++waitSequence
+            }
             return
         }
-        deferred = false
+        isWaitingToPrepare = false
+        val t = ensureTransport() ?: return
         loadStarted = true
-        val t = ensureTransport()
         mutableState.value = LeadFormState.Preparing
-        t.load(launchUrlWithIdentity())
+        load(t)
     }
 
-    /** Opens the form: activates it as soon as it is prepared. Safe to repeat. */
+    /** Called by the registry when a hidden place freed. */
+    internal fun resumeWaitingPrepare() {
+        if (!isWaitingToPrepare) return
+        prepare(force = false)
+    }
+
+    /**
+     * The viewer's tap: activates the form as soon as it is prepared. Safe to repeat. After a
+     * failure that can be retried, the tap retries and the form opens once it is ready. Read [state]
+     * right after: when it is [LeadFormState.Expired], [LeadFormState.Disposed] or a
+     * [LeadFormState.Failed] that cannot be retried, nothing will open, so do not fire the click.
+     */
     fun open() {
         if (disposed) return
-        when (mutableState.value) {
+        when (val s = mutableState.value) {
             LeadFormState.Idle, LeadFormState.Preparing, LeadFormState.Prepared -> if (expired()) {
-                mutableState.value = LeadFormState.Expired
+                expire()
+                return
+            }
+
+            is LeadFormState.Failed -> if (s.retryable && expired()) {
+                expire()
                 return
             }
 
             else -> Unit
         }
-        when (mutableState.value) {
+        when (val s = mutableState.value) {
             LeadFormState.Idle -> {
+                openRequested = true
                 pendingOpen = true
                 prepare(force = true)
             }
 
-            LeadFormState.Preparing -> pendingOpen = true
+            LeadFormState.Preparing -> {
+                openRequested = true
+                pendingOpen = true
+            }
 
-            LeadFormState.Prepared -> activate()
+            LeadFormState.Prepared -> {
+                openRequested = true
+                activate()
+            }
+
+            is LeadFormState.Failed -> if (s.retryable) {
+                openRequested = true
+                retry()
+            }
 
             else -> Unit
         }
@@ -230,27 +307,28 @@ class LeadFormController internal constructor(
         }
     }
 
-    /** Retries after a failure that reported `retryable`. Does nothing in any other state. */
+    /**
+     * Retries after a failure that reported `retryable`. Does nothing in any other state. A tap the
+     * viewer already made is kept: the form opens once it is ready again.
+     */
     fun retry() {
         if (disposed) return
         val failed = mutableState.value as? LeadFormState.Failed ?: return
         if (!failed.retryable) return
-        if (pageLoadFailed) {
-            // The page never arrived, so there is no bridge to retry over: load it again, same view.
-            pageLoadFailed = false
-            if (expired()) {
-                mutableState.value = LeadFormState.Expired
-                return
-            }
-            val t = transport ?: return
-            mutableState.value = LeadFormState.Preparing
-            t.load(launchUrlWithIdentity())
+        if (expired()) {
+            expire()
+            return
+        }
+        if (reloadOnRetry) {
+            reload()
             return
         }
         if (activateSent) {
             activate()
         } else if (send("retry_prepare")) {
+            pendingOpen = openRequested
             mutableState.value = LeadFormState.Preparing
+            arm(contract.preparedTimeoutMs)
         }
     }
 
@@ -261,48 +339,127 @@ class LeadFormController internal constructor(
     fun dispose() {
         if (disposed) return
         disposed = true
+        isWaitingToPrepare = false
         lookupId++
         cancelLookupTimer?.invoke()
         cancelLookupTimer = null
+        disarm()
         requested = emptySet()
         events = emptyMap()
         val t = transport
         if (t != null) {
-            if (pageMessageReceived && !rendererGone) {
+            if (pageMessageReceived) {
                 try {
                     t.send(session.encode("dispose", EMPTY))
                 } catch (_: Throwable) {
                     // Best effort: the page may already be gone.
                 }
             }
-            try {
-                t.setOnMessage { }
-                t.setOnRendererGone { }
-                t.setOnNavigationBlocked { }
-                t.setOnLoadFailed { }
-                t.destroy()
-            } catch (_: Throwable) {
-                // Nothing more to release.
-            }
+            release(t)
         }
         transport = null
+        host = null
+        transportFactory = null
         mutableState.value = LeadFormState.Disposed
+        registry?.placeFreed()
     }
 
     override fun toString(): String =
         "LeadFormController(formInstanceId=$formInstanceId, presentation=$presentation, state=${mutableState.value})"
 
-    private fun expired(): Boolean = clock() >= descriptor.expiresAtEpochMillis
+    /**
+     * The deadline is judged on the monotonic clock when the response carried the server's time
+     * (see [InteractiveExperience.LeadGeneration.deadlineElapsedRealtimeMillis]), so a device clock
+     * set wrong neither expires a fresh form nor keeps an old one; otherwise on the device clock.
+     */
+    private fun expired(): Boolean {
+        val monotonic = descriptor.deadlineElapsedRealtimeMillis
+        return if (monotonic != null) elapsedRealtime() >= monotonic else clock() >= descriptor.expiresAtEpochMillis
+    }
 
-    private fun ensureTransport(): BridgeTransport {
+    /** The preparation passed its deadline: the page holds the token, so its view is released. */
+    private fun expire() = end(LeadFormState.Expired)
+
+    /** Moves to a state the form never leaves, releasing the view and the hidden place it held. */
+    private fun end(state: LeadFormState) {
+        disarm()
+        isWaitingToPrepare = false
+        pendingOpen = false
+        mutableState.value = state
+        transport?.let { release(it) }
+        transport = null
+        transportReleased = true
+        registry?.placeFreed()
+    }
+
+    private fun release(t: BridgeTransport) {
+        try {
+            t.setOnMessage { }
+            t.setOnRendererGone { }
+            t.setOnNavigationBlocked { }
+            t.setOnLoadFailed { }
+            t.destroy()
+        } catch (_: Throwable) {
+            // Nothing more to release.
+        }
+    }
+
+    /**
+     * The transport, created on first use. A surface the device cannot create (its WebView is
+     * missing, disabled or updating) ends the form instead of throwing into the app.
+     */
+    private fun ensureTransport(): BridgeTransport? {
         transport?.let { return it }
-        val t = transportFactory()
+        if (surfaceUnavailable || transportReleased || disposed) return null
+        val t = try {
+            transportFactory?.invoke() ?: return null
+        } catch (e: Throwable) {
+            log("Lead form surface could not be created: ${e.javaClass.simpleName}")
+            surfaceUnavailable = true
+            end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
+            return null
+        }
         t.setOnMessage { text -> onMessage(text) }
         t.setOnRendererGone { onRendererGone() }
         t.setOnNavigationBlocked { onNavigationBlocked() }
         t.setOnLoadFailed { status -> onLoadFailed(status) }
         transport = t
         return t
+    }
+
+    private fun load(t: BridgeTransport) {
+        t.load(launchUrlWithIdentity())
+        arm(contract.bridgeReadyTimeoutMs)
+    }
+
+    /** Loads the page again in the same view, with the same identity, after a failure the SDK started over. */
+    private fun reload() {
+        val t = transport ?: return
+        reloadOnRetry = false
+        if (renewOnRetry) {
+            renewOnRetry = false
+            try {
+                t.renew()
+            } catch (e: Throwable) {
+                log("Lead form surface could not be renewed: ${e.javaClass.simpleName}")
+                end(LeadFormState.Failed(SURFACE_UNAVAILABLE, false))
+                return
+            }
+        }
+        // A fresh page: a fresh bridge session, and nothing of the previous page's handshake counts.
+        session = BridgeSession(descriptor.formInstanceId, channel)
+        bridgeReadyCount = 0
+        activateSent = false
+        activatedReceived = false
+        requested = emptySet()
+        events = emptyMap()
+        lookupId++
+        cancelLookupTimer?.invoke()
+        cancelLookupTimer = null
+        prefillDone = true
+        pendingOpen = openRequested
+        mutableState.value = LeadFormState.Preparing
+        load(t)
     }
 
     private fun launchUrlWithIdentity(): String {
@@ -319,25 +476,48 @@ class LeadFormController internal constructor(
             else -> false
         }
 
+    /** Starts the deadline of the step the controller now waits for; one step is awaited at a time. */
+    private fun arm(timeoutMs: Long) {
+        disarm()
+        val id = ++deadlineId
+        cancelDeadline = scheduler.postDelayed(timeoutMs) { onDeadline(id) }
+    }
+
+    private fun disarm() {
+        deadlineId++
+        cancelDeadline?.invoke()
+        cancelDeadline = null
+    }
+
+    private fun onDeadline(id: Int) {
+        if (disposed || id != deadlineId || ended) return
+        cancelDeadline = null
+        log("Lead form handshake deadline passed")
+        val code = contract.handshakeTimeoutErrorCode
+        reloadOnRetry = true
+        pendingOpen = false
+        mutableState.value = LeadFormState.Failed(code, BridgeProtocol.retryable(code, true))
+    }
+
     private fun onRendererGone() {
-        if (disposed) return
-        rendererGone = true
-        mutableState.value = LeadFormState.Failed("renderer_gone", false)
-        try {
-            transport?.destroy()
-        } catch (_: Throwable) {
-            // Already gone.
+        if (disposed || ended) return
+        disarm()
+        if (activatedReceived) {
+            // The page was activated: what the viewer typed is gone with the renderer.
+            end(LeadFormState.Failed(RENDERER_GONE, false))
+            return
         }
+        // Before activation nothing was lost: a retry loads the form again in a fresh WebView, in
+        // the same view, and a tap already made is kept.
+        reloadOnRetry = true
+        renewOnRetry = true
+        pendingOpen = false
+        mutableState.value = LeadFormState.Failed(RENDERER_GONE, true)
     }
 
     private fun onNavigationBlocked() {
-        if (disposed) return
-        mutableState.value = LeadFormState.Failed("navigation_blocked", false)
-        try {
-            transport?.destroy()
-        } catch (_: Throwable) {
-            // Already gone.
-        }
+        if (disposed || ended) return
+        end(LeadFormState.Failed("navigation_blocked", false))
     }
 
     /**
@@ -346,25 +526,27 @@ class LeadFormController internal constructor(
      */
     private fun onLoadFailed(httpStatus: Int?) {
         if (disposed || ended || bridgeReadyCount > 0) return
+        disarm()
         if (httpStatus == null || httpStatus >= 500 || httpStatus == 429 || httpStatus == 408) {
             // A server error, rate limiting (429), a timeout (408) or a network blip: retry() loads
             // the page again in the same view.
-            pageLoadFailed = true
+            reloadOnRetry = true
+            pendingOpen = false
             mutableState.value = LeadFormState.Failed("temporary_failure", true)
             return
         }
-        mutableState.value = LeadFormState.Failed("form_not_available", false)
-        try {
-            transport?.destroy()
-        } catch (_: Throwable) {
-            // Already gone.
-        }
+        end(LeadFormState.Failed("form_not_available", false))
     }
 
     private fun onMessage(text: String) {
         if (disposed) return
         when (val received = session.receive(text)) {
-            is Received.Refused -> log("Lead form message refused: ${received.reason}")
+            is Received.Refused -> {
+                log("Lead form message refused: ${received.reason}")
+                // A page whose bridge_ready this SDK refuses (an unknown bridge version, a bad payload)
+                // can never be talked to: the form ends at once, with no deadline to wait out.
+                if (received.type == "bridge_ready" && !ended) end(LeadFormState.Failed(BRIDGE_ERROR, false))
+            }
 
             is Received.Accepted -> {
                 pageMessageReceived = true
@@ -375,7 +557,7 @@ class LeadFormController internal constructor(
 
     private fun handle(type: String, payload: JsonObject) {
         if (type == "request_close") {
-            host.onRequestClose(this)
+            host?.onRequestClose(this)
             return
         }
         if (ended) return
@@ -413,8 +595,10 @@ class LeadFormController internal constructor(
 
     private fun onBridgeReady() {
         bridgeReadyCount++
+        disarm()
         if (activatedReceived) {
-            mutableState.value = LeadFormState.Failed("reloaded", false)
+            // The page reloaded by itself after activation: what the viewer typed is gone.
+            end(LeadFormState.Failed("reloaded", false))
             return
         }
         if (bridgeReadyCount > 1) {
@@ -432,33 +616,43 @@ class LeadFormController internal constructor(
                 put("presentation", presentation.wire)
             }
         )
-        if (!initialized) mutableState.value = LeadFormState.Failed("bridge_error", false)
+        if (initialized) arm(contract.preparedTimeoutMs) else end(LeadFormState.Failed(BRIDGE_ERROR, false))
     }
 
     private fun onPrepared() {
-        if (mutableState.value != LeadFormState.Preparing) return
-        // Take the queued tap before publishing: a collector may open() inline on `Prepared`, and that
-        // call already activates. Only activate here when the state is still `Prepared` afterwards.
-        val tapQueued = pendingOpen
+        val s = mutableState.value
+        // The page's own recovery (a retry of its own after a failure it reported) is followed, never dropped.
+        val recovering = s is LeadFormState.Failed && s.retryable && !activateSent && !reloadOnRetry
+        if (s != LeadFormState.Preparing && !recovering) return
+        disarm()
+        val tapQueued = pendingOpen || (recovering && openRequested)
         pendingOpen = false
         mutableState.value = LeadFormState.Prepared
+        // A collector may open() inline on `Prepared`, and that call already activates. Only activate
+        // here when the state is still `Prepared` afterwards.
         if (tapQueued && mutableState.value == LeadFormState.Prepared) activate()
     }
 
     private fun activate() {
         if (expired()) {
             // A tap queued before the deadline, or a retry after it: the preparation is no longer valid.
-            mutableState.value = LeadFormState.Expired
+            expire()
             return
         }
         if (send("activate")) {
             activateSent = true
             mutableState.value = LeadFormState.Activating
+            arm(contract.activatedTimeoutMs)
         }
     }
 
     private fun onActivated(payload: JsonObject) {
-        if (mutableState.value != LeadFormState.Activating) return
+        val s = mutableState.value
+        // The page's own recovery after an activation failure it reported is followed, never dropped.
+        val recovering = s is LeadFormState.Failed && s.retryable && activateSent && !reloadOnRetry
+        if (s != LeadFormState.Activating && !recovering) return
+        disarm()
+        if (recovering) mutableState.value = LeadFormState.Activating
         activatedReceived = true
         requested = payload.getValue("requestedAttributeKeys").jsonArray
             .mapNotNull { StandardAttributeKey.fromWireName((it as JsonPrimitive).content) }
@@ -519,18 +713,25 @@ class LeadFormController internal constructor(
         val prefilled =
             send("prefill", buildJsonObject { put("values", LeadFormPrefill.values(answer, requested, contract)) })
         // Without the prefill the page has nothing to answer: a failed send ends the form, as a failed initialize does.
-        if (!prefilled) mutableState.value = LeadFormState.Failed("bridge_error", false)
+        if (prefilled) arm(contract.prefillAppliedTimeoutMs) else end(LeadFormState.Failed(BRIDGE_ERROR, false))
     }
 
     private fun onEvent(payload: JsonObject) {
         val name = payload.string("name")
         val url = events[name] ?: return
+        if (name == WEBSITE_CTA_CLICK && !websiteLinkHanded) {
+            // The Website click is counted only when the Website link was handed to the app.
+            log("Lead form Website click not reported: no Website link was handed to the app")
+            return
+        }
         if (!fired.add(name)) return
         fireTracking(url)
     }
 
     private fun onPrefillApplied() {
         if (mutableState.value != LeadFormState.Activating) return
+        disarm()
+        openRequested = false
         mutableState.value = LeadFormState.ReadyToShow
         // A collector may already have shown the form inline on `ReadyToShow`: one signal, one notification.
         if (visibleRequested && mutableState.value == LeadFormState.ReadyToShow) becomeVisible()
@@ -539,8 +740,11 @@ class LeadFormController internal constructor(
     private fun becomeVisible() {
         if (send("became_visible")) {
             visibleOnWire = true
+            val first = !everVisible
             everVisible = true
             mutableState.value = LeadFormState.Visible
+            // A form on screen no longer counts as hidden: a form waiting to prepare may start.
+            if (first) registry?.placeFreed()
         }
     }
 
@@ -550,18 +754,25 @@ class LeadFormController internal constructor(
     }
 
     private fun onPrepareFailed(payload: JsonObject) {
+        disarm()
         val code = payload.string("errorCode")
         if (code == "expired") {
-            mutableState.value = LeadFormState.Expired
+            expire()
             return
         }
         // The contract's error catalog has the last word: a code it marks final is never retryable.
         val pageSaysRetryable = payload["retryable"]?.jsonPrimitive?.content == "true"
-        mutableState.value = LeadFormState.Failed(code, BridgeProtocol.retryable(code, pageSaysRetryable))
+        val retryable = BridgeProtocol.retryable(code, pageSaysRetryable)
+        if (!retryable) {
+            end(LeadFormState.Failed(code, false))
+            return
+        }
+        pendingOpen = false
+        mutableState.value = LeadFormState.Failed(code, true)
     }
 
     private fun fail(code: String) {
-        mutableState.value = if (code == "expired") LeadFormState.Expired else LeadFormState.Failed(code, false)
+        if (code == "expired") expire() else end(LeadFormState.Failed(code, false))
     }
 
     private fun onSubmitted(payload: JsonObject) {
@@ -573,7 +784,9 @@ class LeadFormController internal constructor(
     private fun onExternalUrl(payload: JsonObject) {
         val purpose = ExternalLinkPurpose.entries.firstOrNull { it.wire == payload.string("purpose") } ?: return
         if (purpose == ExternalLinkPurpose.WEBSITE_CTA && !submittedReceived) return
-        host.onOpenExternalLink(this, purpose, payload.string("url"))
+        val target = host ?: return
+        if (purpose == ExternalLinkPurpose.WEBSITE_CTA) websiteLinkHanded = true
+        target.onOpenExternalLink(this, purpose, payload.string("url"))
     }
 
     private fun JsonObject.string(key: String): String = (getValue(key) as JsonPrimitive).content
@@ -598,5 +811,16 @@ class LeadFormController internal constructor(
 
     private companion object {
         val EMPTY = JsonObject(emptyMap())
+
+        /** Orders the forms waiting for a hidden place, first come first served. */
+        private var waitSequence = 0L
     }
 }
+
+private const val SURFACE_UNAVAILABLE = "surface_unavailable"
+
+private const val RENDERER_GONE = "renderer_gone"
+
+private const val BRIDGE_ERROR = "bridge_error"
+
+private const val WEBSITE_CTA_CLICK = "website_cta_click"

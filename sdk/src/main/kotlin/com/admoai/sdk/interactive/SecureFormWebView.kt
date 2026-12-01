@@ -17,6 +17,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.annotation.VisibleForTesting
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ProfileStore
@@ -43,8 +44,12 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
     private val contextWrapper = MutableContextWrapper(context.applicationContext ?: context)
     private val appContext: Context = contextWrapper.baseContext
 
+    /** What the app adds to its screen: a frame that keeps its place while the WebView inside is renewed. */
+    private val container: FrameLayout = FrameLayout(contextWrapper)
+
     @VisibleForTesting
-    internal val webView: WebView
+    internal var webView: WebView
+        private set
 
     /** Test seam: answers requests the page makes, in place of the network. */
     @VisibleForTesting
@@ -65,14 +70,10 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
     @Volatile
     private var launchUrl: String? = null
 
-    override val view: View get() = webView
+    override val view: View get() = container
 
     init {
-        webView = WebView(contextWrapper)
-        useOwnProfile(webView)
-        configure(webView.settings)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
-        webView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 (v.parent as? View)?.context?.let { contextWrapper.baseContext = it }
             }
@@ -81,6 +82,30 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 contextWrapper.baseContext = appContext
             }
         })
+        webView = newWebView()
+        container.addView(webView, match())
+    }
+
+    /**
+     * Replaces a WebView whose renderer is gone with a fresh one in the same frame, so the view the
+     * app holds stays valid. The new WebView loads nothing until [load].
+     */
+    override fun renew() {
+        if (destroyed) return
+        retire(webView)
+        replyProxy = null
+        launchRequested.set(false)
+        blockReported.set(false)
+        loadFailReported.set(false)
+        webView = newWebView()
+        container.addView(webView, match())
+    }
+
+    private fun newWebView(): WebView {
+        val webView = WebView(contextWrapper)
+        useOwnProfile(webView)
+        configure(webView.settings)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 // Cancelling a main-frame navigation the page started never reaches onPageStarted, so the
@@ -125,7 +150,8 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                onRendererGone()
+                // Only the current WebView speaks for the form; a retired one is already gone.
+                if (view === webView) onRendererGone()
                 return true
             }
         }
@@ -138,13 +164,14 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
             ): Boolean = false
         }
         WebViewCompat.addWebMessageListener(webView, BRIDGE_NAME, setOf(launchOrigin)) {
-                _,
+                view,
                 message,
                 sourceOrigin,
                 isMainFrame,
                 proxy
             ->
-            if (isMainFrame &&
+            if (view === this.webView &&
+                isMainFrame &&
                 normalize(sourceOrigin.toString()) == normalize(launchOrigin) &&
                 message.type == WebMessageCompat.TYPE_STRING
             ) {
@@ -154,6 +181,18 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 }
             }
         }
+        return webView
+    }
+
+    private fun retire(old: WebView) {
+        try {
+            WebViewCompat.removeWebMessageListener(old, BRIDGE_NAME)
+        } catch (_: Exception) {
+            // The view is going away either way.
+        }
+        container.removeView(old)
+        old.stopLoading()
+        old.destroy()
     }
 
     override fun load(url: String) {
@@ -194,14 +233,8 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
         onNavigationBlocked = {}
         onLoadFailed = {}
         replyProxy = null
-        try {
-            WebViewCompat.removeWebMessageListener(webView, BRIDGE_NAME)
-        } catch (_: Exception) {
-            // The view is going away either way.
-        }
-        (webView.parent as? ViewGroup)?.removeView(webView)
-        webView.stopLoading()
-        webView.destroy()
+        (container.parent as? ViewGroup)?.removeView(container)
+        retire(webView)
         contextWrapper.baseContext = appContext
     }
 
@@ -254,5 +287,7 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
     internal companion object {
         const val BRIDGE_NAME = "AdmoaiBridge"
         const val PROFILE = "admoai_interactive_experience"
+        private fun match() =
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 }

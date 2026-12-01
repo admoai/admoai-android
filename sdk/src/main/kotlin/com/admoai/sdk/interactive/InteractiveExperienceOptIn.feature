@@ -59,3 +59,9 @@ Feature: An app opts in to Lead Generation and declares which standard values it
     Given an app compiled against the release before Lead Generation that constructs and copies a decision request
     When it runs with this SDK
     Then those calls still link and the request carries no declaration
+
+  Scenario: the app can read back whether it opted in
+    Given an app that has not opted in
+    Then it reads that it is not opted in
+    When it opts in, it reads that it is opted in
+    And when it turns the opt-in off, it reads that it is not opted in
