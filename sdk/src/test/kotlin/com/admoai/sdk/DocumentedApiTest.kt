@@ -5,10 +5,10 @@ import com.admoai.sdk.config.AppConfig
 import com.admoai.sdk.config.DeviceConfig
 import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.config.UserConfig
-import com.admoai.sdk.interactive.ExternalLinkPurpose
-import com.admoai.sdk.interactive.FormPresentation
 import com.admoai.sdk.interactive.LeadFormController
 import com.admoai.sdk.interactive.LeadFormHost
+import com.admoai.sdk.interactive.LeadFormLinkPurpose
+import com.admoai.sdk.interactive.LeadFormPresentation
 import com.admoai.sdk.interactive.LeadFormState
 import com.admoai.sdk.interactive.LeadFormValueProvider
 import com.admoai.sdk.interactive.LeadFormValues
@@ -352,13 +352,13 @@ class DocumentedApiTest {
         val host = object : LeadFormHost {
             override fun onRequestClose(controller: LeadFormController) = controller.dispose()
 
-            override fun onOpenExternalLink(controller: LeadFormController, purpose: ExternalLinkPurpose, url: String) {
-                val privacy = purpose == ExternalLinkPurpose.PRIVACY_POLICY
-                val website = purpose == ExternalLinkPurpose.WEBSITE_CTA
+            override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) {
+                val privacy = purpose == LeadFormLinkPurpose.PRIVACY_POLICY
+                val website = purpose == LeadFormLinkPurpose.WEBSITE_CTA
             }
         }
         val controller: LeadFormController? =
-            sdk.createLeadFormController(context, creative, FormPresentation.FULL_SCREEN, host)
+            sdk.createLeadFormController(context, creative, LeadFormPresentation.FULL_SCREEN, host)
         controller?.let {
             it.prepare()
             sdk.fireClick(creative.tracking)

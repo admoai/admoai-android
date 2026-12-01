@@ -32,7 +32,7 @@ class LeadFormRegistryTest {
     private val host = object : LeadFormHost {
         override fun onRequestClose(controller: LeadFormController) = Unit
 
-        override fun onOpenExternalLink(controller: LeadFormController, purpose: ExternalLinkPurpose, url: String) =
+        override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) =
             Unit
     }
 
@@ -65,7 +65,7 @@ class LeadFormRegistryTest {
     private fun create(): LeadFormController = Admoai.getInstance().createLeadFormController(
         mockk<Context>(relaxed = true),
         Creative(interactiveExperience = LeadFormFixtures.descriptor(System.currentTimeMillis() + 600_000)),
-        FormPresentation.FULL_SCREEN,
+        LeadFormPresentation.FULL_SCREEN,
         host
     )!!
 
@@ -176,7 +176,7 @@ class LeadFormRegistryTest {
         val got = sdk.createLeadFormController(
             mockk<Context>(relaxed = true),
             Creative(interactiveExperience = LeadFormFixtures.descriptor(System.currentTimeMillis() + 600_000)),
-            FormPresentation.FULL_SCREEN,
+            LeadFormPresentation.FULL_SCREEN,
             host
         )
         assertEquals(null, got)
@@ -386,7 +386,7 @@ class LeadFormRegistryTest {
         val c = Admoai.getInstance().createLeadFormController(
             activity,
             Creative(interactiveExperience = LeadFormFixtures.descriptor(System.currentTimeMillis() + 600_000)),
-            FormPresentation.FULL_SCREEN,
+            LeadFormPresentation.FULL_SCREEN,
             host
         )!!
         c.prepare()

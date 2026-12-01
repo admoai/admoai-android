@@ -55,6 +55,9 @@ internal interface LeadFormScheduler {
 
     /** Runs [block] after [delayMs]; the returned function cancels it. */
     fun postDelayed(delayMs: Long, block: () -> Unit): () -> Unit
+
+    /** The clock [postDelayed] counts on, in milliseconds. */
+    fun now(): Long
 }
 
 /** The real scheduler: the main looper. [post] runs at once when already on the main thread. */
@@ -70,6 +73,9 @@ internal object MainLooperScheduler : LeadFormScheduler {
         handler.postDelayed(task, delayMs)
         return { handler.removeCallbacks(task) }
     }
+
+    // Handler delays count uptime, which also stops while the device sleeps.
+    override fun now(): Long = android.os.SystemClock.uptimeMillis()
 }
 
 /**
@@ -82,13 +88,16 @@ internal object MainLooperScheduler : LeadFormScheduler {
  * Typical use: [prepare] while the creative is on screen; on the viewer's tap call [open], read
  * [state], and fire the creative's click only when the state is not [LeadFormState.Expired],
  * [LeadFormState.Disposed] or a [LeadFormState.Failed] that cannot be retried; add [view] to the
- * screen once the state is [LeadFormState.ReadyToShow], call [setVisible] with `true` once it is
- * actually shown (and with `false` when it is hidden again), and [dispose] when the form goes away,
- * whatever the reason.
+ * screen right after the tap, under your own loading UI (never hidden), and call [setVisible] with
+ * `true` as soon as that screen is on screen (and `false` when it is hidden again). The form reports
+ * itself visible once it is ready; a ready form the app does not show within 30 seconds of foreground
+ * time fails retryably, and [retry] shows it again. [dispose] when the form goes away, whatever the
+ * reason.
  *
- * Every step of the handshake with the form's page has a deadline from the shared contract. A
- * missed deadline ends in a retryable [LeadFormState.Failed]; [retry] (or the viewer's next tap
- * through [open]) loads the page again in the same view, and a tap already made is kept.
+ * Every step of the handshake with the form's page has a deadline from the shared contract, counted
+ * in foreground time only. A missed deadline ends in a retryable [LeadFormState.Failed]; [retry] (or
+ * the viewer's next tap through [open]) loads the page again in the same view, and a tap already
+ * made is kept. A message the SDK refuses while it waits for that very step ends the form.
  *
  * Not thread-safe: call every method from the main thread. The form's messages are delivered on the
  * main thread too.
@@ -96,7 +105,7 @@ internal object MainLooperScheduler : LeadFormScheduler {
 class LeadFormController internal constructor(
     private val descriptor: InteractiveExperience.LeadGeneration,
     /** How the app shows the form; told to the form so it draws its own close button only full screen. */
-    val presentation: FormPresentation,
+    val presentation: LeadFormPresentation,
     host: LeadFormHost,
     transportFactory: () -> BridgeTransport,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -111,7 +120,9 @@ class LeadFormController internal constructor(
     /** A view to hand out when no secure surface could be created (null: [view] throws instead). */
     private val blankView: (() -> View)? = null,
     /** The monotonic clock a stamped deadline is judged on. */
-    private val elapsedRealtime: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+    private val elapsedRealtime: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    /** Whether the app is in the foreground: the form's deadlines count only foreground time. */
+    private val foreground: LeadFormForeground = AlwaysForeground
 ) {
     // Released on dispose, so a controller the app keeps never keeps the host or the factory's context.
     private var host: LeadFormHost? = host
@@ -171,6 +182,18 @@ class LeadFormController internal constructor(
     private var lookupDeadline = 0L
     private var cancelDeadline: (() -> Unit)? = null
     private var deadlineId = 0
+
+    /** The armed deadline: what it waits for, its time left, and whether its clock runs now. */
+    private var deadlineArmed = false
+    private var deadlineRunning = false
+    private var deadlineLeft = 0L
+    private var deadlineStartedAt = 0L
+    private var awaiting: Set<String> = emptySet()
+    private var awaitingVisible = false
+    private var stopObservingForeground: (() -> Unit)? = null
+
+    /** The last failure was the visible deadline: a retry shows the live page again, without reloading. */
+    private var visibleTimedOut = false
 
     /** True once a user change or opt-out invalidated this controller: it must release no value. */
     private fun stale(): Boolean = registry?.isCurrent(generation) == false
@@ -331,6 +354,14 @@ class LeadFormController internal constructor(
         if (disposed) return
         val failed = mutableState.value as? LeadFormState.Failed ?: return
         if (!failed.retryable) return
+        if (visibleTimedOut) {
+            // The page is alive and activated: show it again, no reload and no expiry check.
+            visibleTimedOut = false
+            mutableState.value = LeadFormState.ReadyToShow
+            if (mutableState.value != LeadFormState.ReadyToShow) return
+            if (visibleRequested) becomeVisible() else arm(VISIBLE_TIMEOUT_MS, emptySet(), visible = true)
+            return
+        }
         if (expired()) {
             expire()
             return
@@ -344,7 +375,7 @@ class LeadFormController internal constructor(
         } else if (send("retry_prepare")) {
             pendingOpen = openRequested
             mutableState.value = LeadFormState.Preparing
-            arm(contract.preparedTimeoutMs)
+            arm(contract.preparedTimeoutMs, PREPARED_ENDS)
         }
     }
 
@@ -450,7 +481,7 @@ class LeadFormController internal constructor(
 
     private fun load(t: BridgeTransport) {
         t.load(launchUrlWithIdentity())
-        arm(contract.bridgeReadyTimeoutMs)
+        arm(contract.bridgeReadyTimeoutMs, setOf("bridge_ready"))
     }
 
     /** Loads the page again in the same view, with the same identity, after a failure the SDK started over. */
@@ -487,25 +518,69 @@ class LeadFormController internal constructor(
             else -> false
         }
 
-    /** Starts the deadline of the step the controller now waits for; one step is awaited at a time. */
-    private fun arm(timeoutMs: Long) {
+    /**
+     * Starts the deadline of the step the controller now waits for (one step at a time). [ends] are
+     * the page's messages that end it; a refused message of one of those types ends the form. The
+     * clock counts only foreground time: it pauses while the app is in the background and resumes
+     * with the time left.
+     */
+    private fun arm(timeoutMs: Long, ends: Set<String>, visible: Boolean = false) {
         disarm()
+        deadlineArmed = true
+        deadlineLeft = timeoutMs
+        awaiting = ends
+        awaitingVisible = visible
+        if (stopObservingForeground == null) stopObservingForeground = foreground.observe(::onForegroundChanged)
+        if (foreground.isForeground) startDeadlineClock()
+    }
+
+    private fun startDeadlineClock() {
+        if (deadlineRunning) return
         val id = ++deadlineId
-        cancelDeadline = scheduler.postDelayed(timeoutMs) { onDeadline(id) }
+        deadlineRunning = true
+        deadlineStartedAt = scheduler.now()
+        cancelDeadline = scheduler.postDelayed(deadlineLeft) { onDeadline(id) }
+    }
+
+    private fun pauseDeadlineClock() {
+        if (!deadlineRunning) return
+        deadlineId++
+        cancelDeadline?.invoke()
+        cancelDeadline = null
+        deadlineRunning = false
+        deadlineLeft = (deadlineLeft - (scheduler.now() - deadlineStartedAt)).coerceAtLeast(0L)
+    }
+
+    private fun onForegroundChanged(inForeground: Boolean) {
+        if (disposed || !deadlineArmed) return
+        if (inForeground) startDeadlineClock() else pauseDeadlineClock()
     }
 
     private fun disarm() {
         deadlineId++
         cancelDeadline?.invoke()
         cancelDeadline = null
+        deadlineArmed = false
+        deadlineRunning = false
+        awaiting = emptySet()
+        awaitingVisible = false
+        stopObservingForeground?.invoke()
+        stopObservingForeground = null
     }
 
     private fun onDeadline(id: Int) {
         if (disposed || id != deadlineId || ended) return
-        cancelDeadline = null
-        log("Lead form handshake deadline passed")
+        val visible = awaitingVisible
+        disarm()
         val code = contract.handshakeTimeoutErrorCode
-        reloadOnRetry = true
+        if (visible) {
+            // The form was ready but the app never showed it: the live page is kept for a retry.
+            log("Lead form was ready but not shown in time")
+            visibleTimedOut = true
+        } else {
+            log("Lead form handshake deadline passed")
+            reloadOnRetry = true
+        }
         pendingOpen = false
         failForNow(code)
     }
@@ -574,7 +649,12 @@ class LeadFormController internal constructor(
                 log("Lead form message refused: ${received.reason}")
                 // A page whose bridge_ready this SDK refuses (an unknown bridge version, a bad payload)
                 // can never be talked to: the form ends at once, with no deadline to wait out.
-                if (received.type == "bridge_ready" && !ended) end(LeadFormState.Failed(BRIDGE_ERROR, false))
+                // So does a refused message of a type the current step waits for: it would otherwise
+                // run out the deadline and loop as a retryable failure.
+                val type = received.type
+                if (!ended && type != null && (type == "bridge_ready" || type in awaiting)) {
+                    end(LeadFormState.Failed(BRIDGE_ERROR, false))
+                }
             }
 
             is Received.Accepted -> {
@@ -649,7 +729,14 @@ class LeadFormController internal constructor(
                 put("presentation", presentation.wire)
             }
         )
-        if (initialized) arm(contract.preparedTimeoutMs) else end(LeadFormState.Failed(BRIDGE_ERROR, false))
+        if (initialized) {
+            arm(
+                contract.preparedTimeoutMs,
+                PREPARED_ENDS
+            )
+        } else {
+            end(LeadFormState.Failed(BRIDGE_ERROR, false))
+        }
     }
 
     private fun onPrepared() {
@@ -675,7 +762,7 @@ class LeadFormController internal constructor(
         if (send("activate")) {
             activateSent = true
             mutableState.value = LeadFormState.Activating
-            arm(contract.activatedTimeoutMs)
+            arm(contract.activatedTimeoutMs, ACTIVATED_ENDS)
         }
     }
 
@@ -759,7 +846,14 @@ class LeadFormController internal constructor(
             }
         }
         // Without the prefill the page has nothing to answer: a failed send ends the form, as a failed initialize does.
-        if (prefilled) arm(contract.prefillAppliedTimeoutMs) else end(LeadFormState.Failed(BRIDGE_ERROR, false))
+        if (prefilled) {
+            arm(
+                contract.prefillAppliedTimeoutMs,
+                setOf("prefill_applied")
+            )
+        } else {
+            end(LeadFormState.Failed(BRIDGE_ERROR, false))
+        }
     }
 
     private fun onEvent(payload: JsonObject) {
@@ -780,12 +874,15 @@ class LeadFormController internal constructor(
         disarm()
         openRequested = false
         mutableState.value = LeadFormState.ReadyToShow
+        if (mutableState.value != LeadFormState.ReadyToShow) return
         // A collector may already have shown the form inline on `ReadyToShow`: one signal, one notification.
-        if (visibleRequested && mutableState.value == LeadFormState.ReadyToShow) becomeVisible()
+        // Otherwise the app has a bounded time to show it.
+        if (visibleRequested) becomeVisible() else arm(VISIBLE_TIMEOUT_MS, emptySet(), visible = true)
     }
 
     private fun becomeVisible() {
         if (send("became_visible")) {
+            if (awaitingVisible) disarm()
             visibleOnWire = true
             val first = !everVisible
             everVisible = true
@@ -829,11 +926,11 @@ class LeadFormController internal constructor(
     }
 
     private fun onExternalUrl(payload: JsonObject) {
-        val purpose = ExternalLinkPurpose.entries.firstOrNull { it.wire == payload.string("purpose") } ?: return
-        if (purpose == ExternalLinkPurpose.WEBSITE_CTA && !submittedReceived) return
+        val purpose = LeadFormLinkPurpose.entries.firstOrNull { it.wire == payload.string("purpose") } ?: return
+        if (purpose == LeadFormLinkPurpose.WEBSITE_CTA && !submittedReceived) return
         val target = host ?: return
         val url = payload.string("url")
-        if (purpose == ExternalLinkPurpose.WEBSITE_CTA) {
+        if (purpose == LeadFormLinkPurpose.WEBSITE_CTA) {
             websiteLinkHanded = true
             if (websiteClickPending) {
                 websiteClickPending = false
@@ -865,6 +962,12 @@ class LeadFormController internal constructor(
 
     private companion object {
         val EMPTY = JsonObject(emptyMap())
+
+        /** How long a ready form may wait for the app to show it, in foreground time. The same in every Admoai SDK. */
+        const val VISIBLE_TIMEOUT_MS = 30_000L
+
+        val PREPARED_ENDS = setOf("prepared", "prepare_failed")
+        val ACTIVATED_ENDS = setOf("activated", "prepare_failed")
 
         /** Orders the forms waiting for a hidden place, first come first served. */
         private var waitSequence = 0L

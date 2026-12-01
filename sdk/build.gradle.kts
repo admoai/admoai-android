@@ -61,6 +61,8 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.webkit)
+    // The form's deadlines count only foreground time (ProcessLifecycleOwner).
+    implementation(libs.androidx.lifecycle.process)
     implementation(libs.material)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

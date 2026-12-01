@@ -78,3 +78,8 @@ Feature: The form runs in a WebView that only the form's own origin can talk to
     Given a form view whose page has posted a message
     When the same launch address is loaded again
     Then the page is fetched a second time and reaches the app again
+
+  Scenario: the form cannot ask for the camera, the microphone, the location or a dialog
+    Given a form view
+    When the page asks for the camera and microphone, the location, and shows an alert, a confirm and a prompt
+    Then every request is refused without any prompt to the viewer

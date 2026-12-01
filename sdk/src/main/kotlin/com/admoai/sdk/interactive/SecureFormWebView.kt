@@ -4,12 +4,18 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -158,6 +164,8 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 return true
             }
         }
+        // Nothing the page asks for reaches the viewer as a system prompt: windows, camera, microphone,
+        // location, file pickers and JavaScript dialogs are all refused without any UI.
         created.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(
                 view: WebView,
@@ -165,6 +173,60 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 isUserGesture: Boolean,
                 resultMsg: android.os.Message
             ): Boolean = false
+
+            override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                callback?.invoke(origin, false, false)
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams
+            ): Boolean {
+                filePathCallback.onReceiveValue(null)
+                return true
+            }
+
+            override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.confirm()
+                return true
+            }
+
+            override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.cancel()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult
+            ): Boolean {
+                result.cancel()
+                return true
+            }
+
+            override fun onJsBeforeUnload(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.confirm()
+                return true
+            }
+        }
+        // A long press on a link or an image opens no preview or menu; text fields keep theirs (paste).
+        created.setOnLongClickListener { v ->
+            when ((v as WebView).hitTestResult.type) {
+                WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
+                WebView.HitTestResult.IMAGE_TYPE -> true
+
+                else -> false
+            }
         }
         WebViewCompat.addWebMessageListener(created, BRIDGE_NAME, setOf(launchOrigin)) {
                 view,

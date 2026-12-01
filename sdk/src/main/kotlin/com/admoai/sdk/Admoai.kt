@@ -12,14 +12,16 @@ import com.admoai.sdk.exception.AdMoaiConfigurationException
 import com.admoai.sdk.exception.AdMoaiNetworkException
 import com.admoai.sdk.interactive.BridgeProtocol
 import com.admoai.sdk.interactive.BridgeTransport
-import com.admoai.sdk.interactive.FormPresentation
 import com.admoai.sdk.interactive.InteractiveExperienceOptIn
 import com.admoai.sdk.interactive.LeadFormController
+import com.admoai.sdk.interactive.LeadFormForeground
 import com.admoai.sdk.interactive.LeadFormHost
+import com.admoai.sdk.interactive.LeadFormPresentation
 import com.admoai.sdk.interactive.LeadFormRegistry
 import com.admoai.sdk.interactive.LeadFormScheduler
 import com.admoai.sdk.interactive.LeadFormValueProvider
 import com.admoai.sdk.interactive.MainLooperScheduler
+import com.admoai.sdk.interactive.ProcessForeground
 import com.admoai.sdk.interactive.SecureFormSurface
 import com.admoai.sdk.interactive.SecureFormWebView
 import com.admoai.sdk.model.common.normalizeSessionId
@@ -141,6 +143,11 @@ class Admoai private constructor() {
     @Volatile
     internal var leadFormTransportFactory: ((Context, String) -> BridgeTransport)? = null
 
+    /** Test seam: the foreground signal the form's deadlines count on (null = the app process's own). */
+    @VisibleForTesting
+    @Volatile
+    internal var leadFormForeground: LeadFormForeground? = null
+
     /** Test seam: runs the form's main-thread work in place of the main looper (null = the real one). */
     @VisibleForTesting
     @Volatile
@@ -198,7 +205,7 @@ class Admoai private constructor() {
     fun createLeadFormController(
         context: Context,
         creative: Creative,
-        presentation: FormPresentation,
+        presentation: LeadFormPresentation,
         host: LeadFormHost
     ): LeadFormController? {
         // Read the generation before the provider: an opt-out or user change from here on makes the
@@ -226,7 +233,8 @@ class Admoai private constructor() {
             scheduler = formScheduler(),
             registry = leadFormRegistry,
             generation = generation,
-            blankView = { View(appContext) }
+            blankView = { View(appContext) },
+            foreground = leadFormForeground ?: ProcessForeground
         )
         if (!leadFormRegistry.register(controller, generation)) {
             // The user changed or the app opted out while this controller was being created.
@@ -849,6 +857,7 @@ class Admoai private constructor() {
                 instance?.secureFormSurfaceAvailable = SecureFormSurface::isAvailable
                 instance?.leadFormTransportFactory = null
                 instance?.leadFormScheduler = null
+                instance?.leadFormForeground = null
                 instance?.leadFormRegistry?.clear()
                 instance = null
                 isSdkInitialized = false

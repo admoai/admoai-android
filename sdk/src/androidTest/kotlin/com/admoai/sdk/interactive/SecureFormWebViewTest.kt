@@ -281,4 +281,12 @@ class SecureFormWebViewTest {
         assertTrue(received.contains("hello"))
         assertEquals(fetched + 1, requests.count { it.contains("/interactive/form.html") })
     }
+
+    @Test
+    @JvmName("scenario_the_form_cannot_ask_for_the_camera_the_microphone_the_location_or_a_dialog")
+    fun `the form cannot ask for the camera, the microphone, the location or a dialog`() {
+        loadForm()
+        await { transport.send("prompts") }
+        assertEquals("prompts:camera=denied,geo=denied,confirm=false,prompt=null", received.last())
+    }
 }

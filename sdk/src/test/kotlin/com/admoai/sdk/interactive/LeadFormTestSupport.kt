@@ -132,6 +132,8 @@ internal class FakeScheduler : LeadFormScheduler {
         return { timer.cancelled = true }
     }
 
+    override fun now(): Long = now
+
     fun advance(ms: Long) {
         now += ms
         val due = timers.filter { !it.cancelled && it.at <= now }.sortedBy { it.at }

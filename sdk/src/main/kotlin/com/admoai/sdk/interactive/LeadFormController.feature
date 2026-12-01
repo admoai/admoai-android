@@ -325,3 +325,25 @@ Feature: An app prepares and opens a Lead Generation form through one controller
     When the form reports the website click before it asks to open the website
     Then nothing is counted until the link is handed to the app
     And then the website click is counted once
+
+  Scenario: a deadline does not run while the app is in the background
+    Given the app prepared the controller
+    When the app goes to the background before the form page reports ready
+    Then no time passes on the deadline while the app is away
+    And on return the deadline runs on with the time it had left
+
+  Scenario: a refused message the form waits for ends the form
+    Given a controller waiting for the form to report it is prepared
+    When the form sends a prepared message the SDK refuses
+    Then the controller failed with a bridge error that cannot be retried, at once
+
+  Scenario: a ready form the app never shows fails for now and a retry shows it again
+    Given a controller ready to show
+    When the app does not report the form on screen within 30 seconds
+    Then the controller failed with a failure that can be retried
+    And a retry shows the same page again without reloading it
+
+  Scenario: a form the app shows while it loads becomes visible as soon as it is ready
+    Given the app put the form's view on screen under its loading UI right after the tap
+    When the form is ready
+    Then the controller is visible at once

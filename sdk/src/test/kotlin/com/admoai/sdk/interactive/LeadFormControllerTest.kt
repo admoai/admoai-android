@@ -54,13 +54,13 @@ class LeadFormControllerTest {
 
     private class FakeHost : LeadFormHost {
         val closes = mutableListOf<LeadFormController>()
-        val links = mutableListOf<Pair<ExternalLinkPurpose, String>>()
+        val links = mutableListOf<Pair<LeadFormLinkPurpose, String>>()
 
         override fun onRequestClose(controller: LeadFormController) {
             closes += controller
         }
 
-        override fun onOpenExternalLink(controller: LeadFormController, purpose: ExternalLinkPurpose, url: String) {
+        override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) {
             links += purpose to url
         }
     }
@@ -96,7 +96,7 @@ class LeadFormControllerTest {
     }
 
     private fun controller(
-        presentation: FormPresentation = FormPresentation.FULL_SCREEN,
+        presentation: LeadFormPresentation = LeadFormPresentation.FULL_SCREEN,
         on: FakeTransport = transport
     ) = LeadFormController(
         descriptor = descriptor(),
@@ -202,7 +202,7 @@ class LeadFormControllerTest {
         val got = Admoai.getInstance().createLeadFormController(
             mockk<Context>(relaxed = true),
             creative(descriptor(System.currentTimeMillis() + 60_000)),
-            FormPresentation.INLINE,
+            LeadFormPresentation.INLINE,
             host
         )
         assertNull(got)
@@ -217,17 +217,17 @@ class LeadFormControllerTest {
             sdk.createLeadFormController(
                 ctx,
                 creative(InteractiveExperience.Unsupported("lead_generation")),
-                FormPresentation.INLINE,
+                LeadFormPresentation.INLINE,
                 host
             )
         )
-        assertNull(sdk.createLeadFormController(ctx, creative(null), FormPresentation.INLINE, host))
+        assertNull(sdk.createLeadFormController(ctx, creative(null), LeadFormPresentation.INLINE, host))
         // An instance the bridge contract does not allow never reaches a controller (nor throws).
         assertNull(
             sdk.createLeadFormController(
                 ctx,
                 creative(descriptor(instance = "not a valid instance")),
-                FormPresentation.INLINE,
+                LeadFormPresentation.INLINE,
                 host
             )
         )
@@ -241,7 +241,7 @@ class LeadFormControllerTest {
         val c = sdk.createLeadFormController(
             ctx,
             creative(descriptor(System.currentTimeMillis() + 60_000)),
-            FormPresentation.INLINE,
+            LeadFormPresentation.INLINE,
             host
         )
         assertNotNull(c)
@@ -250,7 +250,7 @@ class LeadFormControllerTest {
         val loaded = transport.loads.single()
         assertTrue(loaded.startsWith("$launchUrl#instanceId=$instanceId&channel="))
         assertTrue(Regex("channel=[A-Za-z0-9_-]{32}$").containsMatchIn(loaded))
-        assertEquals(FormPresentation.INLINE, c.presentation)
+        assertEquals(LeadFormPresentation.INLINE, c.presentation)
         assertEquals(instanceId, c.formInstanceId)
 
         // The origin matches what the form's frame reports: no default :443, any other port kept.
@@ -269,7 +269,7 @@ class LeadFormControllerTest {
                         preparationToken = token
                     )
                 ),
-                FormPresentation.INLINE,
+                LeadFormPresentation.INLINE,
                 host
             )?.let {
                 it.prepare()
@@ -289,7 +289,7 @@ class LeadFormControllerTest {
             Admoai.getInstance().createLeadFormController(
                 mockk<Context>(relaxed = true),
                 creative(descriptor(System.currentTimeMillis() + 60_000)),
-                FormPresentation.INLINE,
+                LeadFormPresentation.INLINE,
                 host
             )
         )
@@ -312,7 +312,7 @@ class LeadFormControllerTest {
 
     @Test
     fun `an inline app tells the form it is inline`() {
-        val c = controller(FormPresentation.INLINE)
+        val c = controller(LeadFormPresentation.INLINE)
         prepared(c)
         assertEquals(
             "inline",
@@ -509,7 +509,7 @@ class LeadFormControllerTest {
         val fresh =
             LeadFormController(
                 descriptor(),
-                FormPresentation.INLINE,
+                LeadFormPresentation.INLINE,
                 host,
                 { FakeTransport() },
                 { now },
@@ -612,7 +612,7 @@ class LeadFormControllerTest {
         visible(c)
         page("request-external-url")
         assertEquals(
-            listOf(ExternalLinkPurpose.PRIVACY_POLICY to "https://advertiser.example.invalid/privacy"),
+            listOf(LeadFormLinkPurpose.PRIVACY_POLICY to "https://advertiser.example.invalid/privacy"),
             host.links
         )
         assertEquals(1, transport.loads.size)
@@ -633,7 +633,7 @@ class LeadFormControllerTest {
         page("submitting")
         page("submitted")
         pageRaw(websiteRequest())
-        assertEquals(listOf(ExternalLinkPurpose.WEBSITE_CTA to "https://advertiser.example.invalid/"), host.links)
+        assertEquals(listOf(LeadFormLinkPurpose.WEBSITE_CTA to "https://advertiser.example.invalid/"), host.links)
     }
 
     @Test
@@ -949,7 +949,7 @@ class LeadFormControllerTest {
                 ),
                 interactiveExperience = descriptor(System.currentTimeMillis() + 60_000)
             ),
-            FormPresentation.FULL_SCREEN,
+            LeadFormPresentation.FULL_SCREEN,
             host
         )!!
         visible(c)
@@ -1099,7 +1099,7 @@ class LeadFormControllerTest {
         val blank = mockk<View>(relaxed = true)
         val c = LeadFormController(
             descriptor = descriptor(),
-            presentation = FormPresentation.INLINE,
+            presentation = LeadFormPresentation.INLINE,
             host = host,
             transportFactory = { throw RuntimeException("WebView provider missing") },
             clock = { now },
@@ -1133,7 +1133,7 @@ class LeadFormControllerTest {
         pageRaw(websiteRequest())
         pageRaw(event("website_cta_click"))
         pageRaw(event("website_cta_click"))
-        assertEquals(listOf(ExternalLinkPurpose.WEBSITE_CTA), host.links.map { it.first })
+        assertEquals(listOf(LeadFormLinkPurpose.WEBSITE_CTA), host.links.map { it.first })
         assertEquals(1, fired.count { it == websiteClick })
     }
 
@@ -1144,7 +1144,7 @@ class LeadFormControllerTest {
         now = 5_000_000L // the device clock is far past expiresAt
         val c = LeadFormController(
             descriptor = d,
-            presentation = FormPresentation.INLINE,
+            presentation = LeadFormPresentation.INLINE,
             host = host,
             transportFactory = { transport },
             clock = { now },
@@ -1264,9 +1264,92 @@ class LeadFormControllerTest {
         pageRaw(event("website_cta_click"))
         assertFalse(websiteClick in fired)
         pageRaw(websiteRequest())
-        assertEquals(listOf(ExternalLinkPurpose.WEBSITE_CTA), host.links.map { it.first })
+        assertEquals(listOf(LeadFormLinkPurpose.WEBSITE_CTA), host.links.map { it.first })
         assertEquals(1, fired.count { it == websiteClick })
         pageRaw(event("website_cta_click"))
         assertEquals(1, fired.count { it == websiteClick })
+    }
+
+    private class FakeForeground : LeadFormForeground {
+        override var isForeground = true
+        private val listeners = mutableListOf<(Boolean) -> Unit>()
+
+        override fun observe(listener: (Boolean) -> Unit): () -> Unit {
+            listeners += listener
+            return { listeners -= listener }
+        }
+
+        fun set(value: Boolean) {
+            isForeground = value
+            listeners.toList().forEach { it(value) }
+        }
+    }
+
+    @Test
+    fun `a deadline does not run while the app is in the background`() {
+        val fg = FakeForeground()
+        val c = LeadFormController(
+            descriptor = descriptor(),
+            presentation = LeadFormPresentation.FULL_SCREEN,
+            host = host,
+            transportFactory = { transport },
+            clock = { now },
+            channel = channel,
+            valueProvider = emptyProvider(),
+            scheduler = scheduler,
+            foreground = fg
+        )
+        c.prepare()
+        scheduler.advance(5_000)
+        fg.set(false)
+        scheduler.advance(BridgeContract.bridgeReadyTimeoutMs * 3)
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        fg.set(true)
+        scheduler.advance(BridgeContract.bridgeReadyTimeoutMs - 5_000 - 1)
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        scheduler.advance(1)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+    }
+
+    @Test
+    fun `a refused message the form waits for ends the form`() {
+        val c = controller()
+        c.prepare()
+        page("bridge-ready")
+        val prepared = parse(File("$root/runtime-to-app/prepared.json").readText())
+        pageRaw(JsonObject(prepared + ("payload" to JsonObject(emptyMap()))).toString())
+        assertEquals(LeadFormState.Failed("bridge_error", false), c.state.value)
+        assertEquals(1, transport.destroyed)
+    }
+
+    @Test
+    fun `a ready form the app never shows fails for now and a retry shows it again`() {
+        val c = controller()
+        readyToShow(c)
+        scheduler.advance(29_999)
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+        scheduler.advance(1)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+        c.retry()
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+        assertEquals(1, transport.loads.size) // the live page, not a reload
+        c.setVisible(true)
+        assertEquals(LeadFormState.Visible, c.state.value)
+        assertEquals(1, sentOf("became_visible").size)
+    }
+
+    @Test
+    fun `a form the app shows while it loads becomes visible as soon as it is ready`() {
+        val c = controller()
+        prepared(c)
+        c.open()
+        c.setVisible(true) // the view is on screen under the app's loading UI
+        assertEquals(LeadFormState.Activating, c.state.value)
+        assertTrue(sentOf("became_visible").isEmpty())
+        page("activated")
+        page("prefill-applied")
+        assertEquals(LeadFormState.Visible, c.state.value)
+        scheduler.advance(60_000)
+        assertEquals(LeadFormState.Visible, c.state.value)
     }
 }
