@@ -389,3 +389,10 @@ Feature: An app prepares and opens a Lead Generation form through one controller
     Given a ready form that the app did not show within 30 seconds
     When the viewer taps it after the 15-minute preparation deadline
     Then the same form is shown again, as a retry would
+
+  Scenario: a ready form that waits off screen is shown when it comes back, not failed
+    Given a controller ready to show whose view the viewer scrolled off screen
+    When far more than 30 seconds pass with the view off screen
+    Then the form is still ready, with no failure to retry
+    And once the view is back on screen the 30 seconds run on with the time they had left
+    And a form that failed for a real reason still offers its retry when its view comes back

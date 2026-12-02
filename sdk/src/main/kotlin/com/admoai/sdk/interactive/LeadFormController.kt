@@ -46,6 +46,15 @@ internal interface BridgeTransport {
      */
     fun renew()
 
+    /**
+     * Whether the form's view is on screen: attached to a window, shown, with a non-empty visible
+     * rectangle. A transport that cannot tell answers true.
+     */
+    val isOnScreen: Boolean
+
+    /** Called with the new value each time [isOnScreen] changes. */
+    fun setOnScreenChanged(listener: (Boolean) -> Unit)
+
     fun destroy()
 }
 
@@ -454,6 +463,7 @@ class LeadFormController internal constructor(
             t.setOnRendererGone { }
             t.setOnNavigationBlocked { }
             t.setOnLoadFailed { }
+            t.setOnScreenChanged { }
             t.destroy()
         } catch (_: Throwable) {
             // Nothing more to release.
@@ -478,6 +488,7 @@ class LeadFormController internal constructor(
         t.setOnRendererGone { onRendererGone() }
         t.setOnNavigationBlocked { onNavigationBlocked() }
         t.setOnLoadFailed { status -> onLoadFailed(status) }
+        t.setOnScreenChanged { updateDeadlineClock() }
         transport = t
         if (heldView == null) heldView = t.view
         return t
@@ -562,7 +573,7 @@ class LeadFormController internal constructor(
         awaiting = ends
         awaitingVisible = visible
         if (stopObservingForeground == null) stopObservingForeground = foreground.observe(::onForegroundChanged)
-        if (foreground.isForeground) startDeadlineClock()
+        if (deadlineMayRun()) startDeadlineClock()
     }
 
     private fun startDeadlineClock() {
@@ -582,9 +593,19 @@ class LeadFormController internal constructor(
         deadlineLeft = (deadlineLeft - (scheduler.now() - deadlineStartedAt)).coerceAtLeast(0L)
     }
 
-    private fun onForegroundChanged(inForeground: Boolean) {
+    /**
+     * A deadline counts only foreground time; the visible bound also only the time the form's view is
+     * on screen, so a ready form that waits off screen (scrolled away, another screen on top) never
+     * fails for it and is shown as soon as it comes back.
+     */
+    private fun deadlineMayRun(): Boolean =
+        foreground.isForeground && (!awaitingVisible || transport?.isOnScreen != false)
+
+    private fun onForegroundChanged(@Suppress("UNUSED_PARAMETER") inForeground: Boolean) = updateDeadlineClock()
+
+    private fun updateDeadlineClock() {
         if (disposed || !deadlineArmed) return
-        if (inForeground) startDeadlineClock() else pauseDeadlineClock()
+        if (deadlineMayRun()) startDeadlineClock() else pauseDeadlineClock()
     }
 
     private fun disarm() {

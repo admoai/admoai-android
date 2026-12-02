@@ -66,6 +66,20 @@ internal class FakeTransport : BridgeTransport {
         renewed++
     }
 
+    /** On screen by default, as a shown form view is. */
+    override var isOnScreen: Boolean = true
+    private var onScreenChanged: (Boolean) -> Unit = {}
+
+    override fun setOnScreenChanged(listener: (Boolean) -> Unit) {
+        onScreenChanged = listener
+    }
+
+    /** The form's view moves on or off screen (scrolled, covered, detached). */
+    fun moveOnScreen(value: Boolean) {
+        isOnScreen = value
+        onScreenChanged(value)
+    }
+
     override fun destroy() {
         destroyed++
     }

@@ -314,4 +314,46 @@ class SecureFormWebViewTest {
             scenario.close()
         }
     }
+
+    @Test
+    @JvmName("scenario_the_form_view_knows_when_it_is_on_screen")
+    fun `the form view knows when it is on screen`() {
+        val scenario = androidx.test.core.app.ActivityScenario.launch(FormHostActivity::class.java)
+        try {
+            createView()
+            val seen = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+            lateinit var host: android.widget.FrameLayout
+            scenario.onActivity { activity ->
+                transport.setOnScreenChanged { seen += it }
+                parent.removeView(transport.view)
+                host = android.widget.FrameLayout(activity)
+                host.addView(transport.view, android.widget.FrameLayout.LayoutParams(MATCH, 400))
+                activity.setContentView(host)
+            }
+            waitFor { transport.isOnScreen }
+            onMain { transport.view.visibility = android.view.View.GONE }
+            waitFor { !transport.isOnScreen }
+            onMain { transport.view.visibility = android.view.View.VISIBLE }
+            waitFor { transport.isOnScreen }
+            onMain { host.removeView(transport.view) }
+            waitFor { !transport.isOnScreen }
+            assertEquals(listOf(true, false, true, false), seen.toList())
+        } finally {
+            scenario.close()
+        }
+    }
+
+    private fun waitFor(condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        var met = false
+        while (!met && System.currentTimeMillis() < deadline) {
+            onMain { met = condition() }
+            if (!met) Thread.sleep(50)
+        }
+        assertTrue("condition not met within 5 s", met)
+    }
+
+    private companion object {
+        const val MATCH = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+    }
 }
