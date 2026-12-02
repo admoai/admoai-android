@@ -78,13 +78,43 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
 
     override val view: View get() = container
 
+    private var onScreenChanged: (Boolean) -> Unit = {}
+    private val visibleRect = android.graphics.Rect()
+
+    override var isOnScreen: Boolean = false
+        private set
+
+    // While attached, every frame re-checks whether any part of the form is on screen (cheap: one
+    // rectangle); the result is reported only when it changes.
+    private val onScreenWatcher = android.view.ViewTreeObserver.OnPreDrawListener {
+        updateOnScreen()
+        true
+    }
+
+    private fun updateOnScreen(detaching: Boolean = false) {
+        // While it is being detached, a view still reports itself attached: [detaching] says it is not.
+        val now = !destroyed && !detaching && container.isAttachedToWindow && container.isShown &&
+            container.getGlobalVisibleRect(visibleRect) && !visibleRect.isEmpty
+        if (now == isOnScreen) return
+        isOnScreen = now
+        onScreenChanged(now)
+    }
+
+    override fun setOnScreenChanged(listener: (Boolean) -> Unit) {
+        onScreenChanged = listener
+    }
+
     init {
         container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 (v.parent as? View)?.context?.let { contextWrapper.baseContext = it }
+                v.viewTreeObserver.addOnPreDrawListener(onScreenWatcher)
+                updateOnScreen()
             }
 
             override fun onViewDetachedFromWindow(v: View) {
+                v.viewTreeObserver.removeOnPreDrawListener(onScreenWatcher)
+                updateOnScreen(detaching = true)
                 contextWrapper.baseContext = appContext
             }
         })
@@ -301,6 +331,7 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
         onRendererGone = {}
         onNavigationBlocked = {}
         onLoadFailed = {}
+        onScreenChanged = {}
         replyProxy = null
         (container.parent as? ViewGroup)?.removeView(container)
         retire(webView)

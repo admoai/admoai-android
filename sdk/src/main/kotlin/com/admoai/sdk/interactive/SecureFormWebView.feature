@@ -89,3 +89,8 @@ Feature: The form runs in a WebView that only the form's own origin can talk to
     Given a form view attached to a screen the viewer sees
     When the page asks for the camera and microphone, the location, and shows an alert, a confirm and a prompt
     Then every request is refused without any prompt to the viewer
+
+  Scenario: the form view knows when it is on screen
+    Given a form view shown in a screen
+    Then it reports itself on screen
+    And it reports itself off screen when it is hidden or removed, and on screen again when it is back

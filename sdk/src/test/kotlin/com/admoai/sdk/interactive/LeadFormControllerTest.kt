@@ -1499,4 +1499,28 @@ class LeadFormControllerTest {
         assertEquals(LeadFormState.ReadyToShow, c.state.value)
         assertEquals(1, transport.loads.size)
     }
+
+    @Test
+    fun `a ready form that waits off screen is shown when it comes back, not failed`() {
+        val c = controller()
+        readyToShow(c)
+        scheduler.advance(10_000)
+        transport.moveOnScreen(false) // scrolled away before it was shown
+        scheduler.advance(10 * 60_000L)
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+        transport.moveOnScreen(true)
+        scheduler.advance(19_999)
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+        c.setVisible(true) // the app reports it on screen: shown, no retry needed
+        assertEquals(LeadFormState.Visible, c.state.value)
+
+        // A real failure is not hidden by the view moving: its retry offer stays.
+        val other = FakeTransport()
+        val failed = controller(on = other)
+        failed.prepare()
+        other.loadFailed(503)
+        other.moveOnScreen(false)
+        other.moveOnScreen(true)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), failed.state.value)
+    }
 }
