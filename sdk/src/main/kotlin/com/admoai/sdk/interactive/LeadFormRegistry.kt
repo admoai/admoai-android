@@ -25,6 +25,14 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
     fun isCurrent(generation: Long): Boolean = synchronized(controllers) { generation == this.generation }
 
     /**
+     * Runs [block] only while [generation] is current, under the same lock [invalidateAll] takes, so
+     * a user change cannot land between the check and what [block] releases. Returns null when stale.
+     */
+    fun <T> whileCurrent(generation: Long, block: () -> T): T? = synchronized(controllers) {
+        if (generation == this.generation) block() else null
+    }
+
+    /**
      * Keeps [controller] and returns true only when it was created under the current [generation];
      * otherwise returns false and keeps nothing: the caller disposes it.
      */
@@ -51,6 +59,15 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
         val detached = controllers.mapNotNull { it.get() }
         controllers.clear()
         detached
+    }
+
+    /**
+     * A hidden place may have freed: starts the controller that has waited longest to prepare, if
+     * any. Called on the main thread by a controller that was shown, ended or disposed.
+     */
+    fun placeFreed() {
+        val next = live().filter { it.isWaitingToPrepare }.minByOrNull { it.waitingSince } ?: return
+        next.resumeWaitingPrepare()
     }
 
     /** Forgets every controller without disposing them. */

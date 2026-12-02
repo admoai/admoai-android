@@ -1,6 +1,7 @@
 package com.admoai.sdk
 
 import android.content.Context
+import android.view.View
 import androidx.annotation.VisibleForTesting
 import com.admoai.sdk.config.AppConfig
 import com.admoai.sdk.config.DeviceConfig
@@ -8,16 +9,19 @@ import com.admoai.sdk.config.DeviceSignals
 import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.config.UserConfig
 import com.admoai.sdk.exception.AdMoaiConfigurationException
+import com.admoai.sdk.exception.AdMoaiNetworkException
 import com.admoai.sdk.interactive.BridgeProtocol
 import com.admoai.sdk.interactive.BridgeTransport
-import com.admoai.sdk.interactive.FormPresentation
 import com.admoai.sdk.interactive.InteractiveExperienceOptIn
 import com.admoai.sdk.interactive.LeadFormController
+import com.admoai.sdk.interactive.LeadFormForeground
 import com.admoai.sdk.interactive.LeadFormHost
+import com.admoai.sdk.interactive.LeadFormPresentation
 import com.admoai.sdk.interactive.LeadFormRegistry
 import com.admoai.sdk.interactive.LeadFormScheduler
 import com.admoai.sdk.interactive.LeadFormValueProvider
 import com.admoai.sdk.interactive.MainLooperScheduler
+import com.admoai.sdk.interactive.ProcessForeground
 import com.admoai.sdk.interactive.SecureFormSurface
 import com.admoai.sdk.interactive.SecureFormWebView
 import com.admoai.sdk.model.common.normalizeSessionId
@@ -49,6 +53,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -138,12 +143,33 @@ class Admoai private constructor() {
     @Volatile
     internal var leadFormTransportFactory: ((Context, String) -> BridgeTransport)? = null
 
+    /** Test seam: the foreground signal the form's deadlines count on (null = the app process's own). */
+    @VisibleForTesting
+    @Volatile
+    internal var leadFormForeground: LeadFormForeground? = null
+
     /** Test seam: runs the form's main-thread work in place of the main looper (null = the real one). */
     @VisibleForTesting
     @Volatile
     internal var leadFormScheduler: LeadFormScheduler? = null
 
     private val leadFormRegistry = LeadFormRegistry()
+
+    /** This device failed to create the form's WebView on the main thread: forms are off until restart. */
+    @Volatile
+    private var secureFormSurfaceFailed = false
+
+    private fun canHostLeadForms(): Boolean = !secureFormSurfaceFailed && secureFormSurfaceAvailable()
+
+    private fun onSecureFormSurfaceFailed() {
+        if (secureFormSurfaceFailed) return
+        secureFormSurfaceFailed = true
+        log(
+            "Lead Generation forms are off until the app restarts: this device could not create the " +
+                "form's WebView (missing, disabled or updating). Requests no longer declare support.",
+            LogLevel.WARNING
+        )
+    }
 
     private fun formScheduler(): LeadFormScheduler = leadFormScheduler ?: MainLooperScheduler
 
@@ -157,6 +183,14 @@ class Admoai private constructor() {
         // Forms opened with another provider must not outlive it.
         if (previous != null && previous !== valueProvider) disposeAllLeadForms()
     }
+
+    /**
+     * Whether this app's requests declare Lead Generation support: it opted in
+     * ([enableInteractiveExperiences]), has not opted out since, and this device can host the form.
+     * The same answer as on iOS and Flutter.
+     */
+    val interactiveExperiencesEnabled: Boolean
+        get() = leadFormValueProvider != null && canHostLeadForms()
 
     /** Turns the Lead Generation opt-in off: requests stop declaring support. */
     fun disableInteractiveExperiences() {
@@ -188,30 +222,37 @@ class Admoai private constructor() {
     fun createLeadFormController(
         context: Context,
         creative: Creative,
-        presentation: FormPresentation,
+        presentation: LeadFormPresentation,
         host: LeadFormHost
     ): LeadFormController? {
         // Read the generation before the provider: an opt-out or user change from here on makes the
         // controller stale, so registration below refuses it.
         val generation = leadFormRegistry.currentGeneration()
         val provider = leadFormValueProvider
-        if (provider == null || !secureFormSurfaceAvailable()) return null
+        if (provider == null || !canHostLeadForms()) return null
         val descriptor = creative.interactiveExperience as? InteractiveExperience.LeadGeneration ?: return null
         // The bridge can only carry an instance the contract allows; any other would never reach the form.
         if (!BridgeProtocol.validInstanceId(descriptor.formInstanceId)) return null
         val origin = originOf(descriptor.launchUrl) ?: return null
         val factory = leadFormTransportFactory
+        // Only the application context is kept: a controller the app holds across a configuration
+        // change must not keep the Activity it was created from. The form view borrows its parent's
+        // context while attached (see SecureFormWebView).
+        val appContext = context.applicationContext ?: context
         val controller = LeadFormController(
             descriptor = descriptor,
             presentation = presentation,
             host = host,
-            transportFactory = { factory?.invoke(context, origin) ?: SecureFormWebView(context, origin) },
+            transportFactory = { factory?.invoke(appContext, origin) ?: SecureFormWebView(appContext, origin) },
             log = { log(it, LogLevel.DEBUG) },
             valueProvider = provider,
-            fireTracking = ::fireTracking,
+            fireTracking = ::fireFormEvent,
             scheduler = formScheduler(),
             registry = leadFormRegistry,
-            generation = generation
+            generation = generation,
+            blankView = { View(appContext) },
+            onSurfaceUnavailable = ::onSecureFormSurfaceFailed,
+            foreground = leadFormForeground ?: ProcessForeground
         )
         if (!leadFormRegistry.register(controller, generation)) {
             // The user changed or the app opted out while this controller was being created.
@@ -244,9 +285,9 @@ class Admoai private constructor() {
 
     private fun applyConfiguration(newConfig: SDKConfig) {
         this.sdkConfig = newConfig
-        this.apiService = AdMoaiApiServiceImpl(newConfig, newConfig.networkClientEngine) { message ->
+        this.apiService = AdMoaiApiServiceImpl(newConfig, newConfig.networkClientEngine, logWarning = { message ->
             log(message, LogLevel.WARNING)
-        }
+        })
         // Always `engine = null`: the dispatcher must own a private engine. Reusing
         // networkClientEngine would inherit a publisher-preconfigured OkHttp client's
         // cookie jar, cache and logging interceptors — voiding the isolation (and
@@ -413,7 +454,7 @@ class Admoai private constructor() {
         // Always from the opt-in state: a declaration carried by the request object is never trusted.
         val interactiveExperience = InteractiveExperienceOptIn.requestExtension(
             leadFormValueProvider,
-            secureFormSurfaceAvailable
+            ::canHostLeadForms
         ) { e ->
             // The exception class only: a message could carry a value the app holds.
             log("Lead Generation value provider failed: ${e.javaClass.simpleName}", LogLevel.WARNING)
@@ -489,6 +530,39 @@ class Admoai private constructor() {
             } catch (_: Exception) {
                 // fire-and-forget: network failures never propagate to the caller
             }
+        }
+    }
+
+    /**
+     * Fires a Lead Generation form event (form open, form start, Website click) the form's activation
+     * authorized. Up to [FORM_EVENT_ATTEMPTS] attempts, at once and then after 1 s and 2 s, retrying
+     * only a network failure or a 5xx; any other answer counts as delivered. The engine counts each
+     * event once per form instance, so a retry never counts twice. Never logs the URL.
+     */
+    internal fun fireFormEvent(url: String) {
+        val currentApiService = apiService ?: return
+        if (!isAbsoluteHttpUrl(url)) {
+            log("Tracking URL rejected: not an absolute http(s) URL", LogLevel.WARNING)
+            return
+        }
+        beaconObserver?.invoke(url)
+        sdkScope.launch {
+            for (attempt in 1..FORM_EVENT_ATTEMPTS) {
+                val retry = try {
+                    currentApiService.fireTrackingUrl(url).collect {}
+                    false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AdMoaiNetworkException) {
+                    val status = e.statusCode
+                    status == null || status >= 500
+                } catch (_: Exception) {
+                    true
+                }
+                if (!retry) return@launch
+                if (attempt < FORM_EVENT_ATTEMPTS) delay(FORM_EVENT_BACKOFF_MS * attempt)
+            }
+            log("Lead form event not delivered after $FORM_EVENT_ATTEMPTS attempts", LogLevel.WARNING)
         }
     }
 
@@ -723,6 +797,12 @@ class Admoai private constructor() {
     enum class LogLevel { DEBUG, INFO, WARNING, ERROR }
 
     companion object {
+        /** Attempts per Lead Generation form event, the same in every Admoai SDK. */
+        internal const val FORM_EVENT_ATTEMPTS = 3
+
+        /** Wait before the second attempt; the third waits twice as long. */
+        internal const val FORM_EVENT_BACKOFF_MS = 1_000L
+
         @Volatile private var instance: Admoai? = null
         private val singletonMutex = Mutex()
         private var isSdkInitialized = false
@@ -769,6 +849,9 @@ class Admoai private constructor() {
             synchronized(singletonMutex) {
                 if (instance == null) {
                     instance = Admoai()
+                } else {
+                    // Publishers re-initialize at logout and account switch: no open form may outlive it.
+                    instance!!.disposeAllLeadForms()
                 }
                 instance!!.applyConfiguration(immutableSdkConfig)
                 instance!!.clearSessionId()
@@ -792,6 +875,7 @@ class Admoai private constructor() {
                 instance?.secureFormSurfaceAvailable = SecureFormSurface::isAvailable
                 instance?.leadFormTransportFactory = null
                 instance?.leadFormScheduler = null
+                instance?.leadFormForeground = null
                 instance?.leadFormRegistry?.clear()
                 instance = null
                 isSdkInitialized = false

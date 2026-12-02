@@ -27,7 +27,7 @@ class LeadFormPrefillTest {
     private val host = object : LeadFormHost {
         override fun onRequestClose(controller: LeadFormController) = Unit
 
-        override fun onOpenExternalLink(controller: LeadFormController, purpose: ExternalLinkPurpose, url: String) =
+        override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) =
             Unit
     }
 
@@ -47,7 +47,7 @@ class LeadFormPrefillTest {
 
     private fun controller(valueProvider: LeadFormValueProvider) = LeadFormController(
         descriptor = LeadFormFixtures.descriptor(),
-        presentation = FormPresentation.FULL_SCREEN,
+        presentation = LeadFormPresentation.FULL_SCREEN,
         host = host,
         transportFactory = { transport },
         clock = { now },

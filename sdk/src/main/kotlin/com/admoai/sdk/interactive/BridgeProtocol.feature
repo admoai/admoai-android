@@ -98,3 +98,8 @@ Feature: The SDK and the hosted form trust only well-formed bridge messages of t
     When initialize carries a token that escapes to more bytes than the limit
     Then it is refused and not counted as sent
     And a valid initialize is accepted afterwards
+
+  Scenario: the handshake deadlines are the contract's
+    Given the contract's handshake deadline fixture
+    Then the SDK waits for each step exactly as long as the vendored contract says
+    And a missed deadline ends in the contract's error code, which can be retried

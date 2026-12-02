@@ -36,6 +36,23 @@
       })).then(function (r) { AdmoaiBridge.postMessage("files:" + r.join(",")); });
       return;
     }
+    if (data === "prompts") {
+      var out = [];
+      var camera = navigator.mediaDevices && navigator.mediaDevices.getUserMedia
+        ? navigator.mediaDevices.getUserMedia({ video: true, audio: true }).then(
+            function () { return "camera=granted"; }, function () { return "camera=denied"; })
+        : Promise.resolve("camera=denied");
+      var geo = new Promise(function (resolve) {
+        if (!navigator.geolocation) { resolve("geo=denied"); return; }
+        navigator.geolocation.getCurrentPosition(function () { resolve("geo=granted"); },
+          function () { resolve("geo=denied"); }, { timeout: 3000 });
+      });
+      alert("hi");
+      out.push("confirm=" + confirm("ok?"));
+      out.push("prompt=" + prompt("name?", "x"));
+      Promise.all([camera, geo]).then(function (r) { AdmoaiBridge.postMessage("prompts:" + r.concat(out).join(",")); });
+      return;
+    }
     if (data === "tick") { setInterval(function () { AdmoaiBridge.postMessage("tick"); }, 100); return; }
     AdmoaiBridge.postMessage("echo:" + data);
   });

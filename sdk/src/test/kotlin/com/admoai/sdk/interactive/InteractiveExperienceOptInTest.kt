@@ -263,6 +263,19 @@ class InteractiveExperienceOptInTest {
         assertFalse(wire(built).contains("interactiveExperience"))
     }
 
+    @Test
+    fun `the app can read back whether it opted in`() {
+        assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
+        Admoai.getInstance().enableInteractiveExperiences(provider(StandardAttributeKey.EMAIL))
+        assertTrue(Admoai.getInstance().interactiveExperiencesEnabled)
+        // A device that cannot host the form does not declare support, so the read-back says so too.
+        Admoai.getInstance().secureFormSurfaceAvailable = { false }
+        assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
+        Admoai.getInstance().secureFormSurfaceAvailable = { true }
+        Admoai.getInstance().disableInteractiveExperiences()
+        assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
+    }
+
     private companion object {
         const val SECRET = "secret-value-xyz"
     }

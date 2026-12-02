@@ -1,7 +1,7 @@
 package com.admoai.sdk.interactive
 
 /** Why the form asks the app to open a link. */
-enum class ExternalLinkPurpose(internal val wire: String) {
+enum class LeadFormLinkPurpose(internal val wire: String) {
     /** The advertiser's privacy policy; available any time the form is visible. */
     PRIVACY_POLICY("privacy_policy"),
 
@@ -23,5 +23,5 @@ interface LeadFormHost {
      * Custom Tab), never inside the form, and without adding anything to the URL: no token, no
      * form value, no identifier.
      */
-    fun onOpenExternalLink(controller: LeadFormController, purpose: ExternalLinkPurpose, url: String)
+    fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String)
 }

@@ -61,6 +61,8 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.webkit)
+    // The form's deadlines count only foreground time (ProcessLifecycleOwner).
+    implementation(libs.androidx.lifecycle.process)
     implementation(libs.material)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
@@ -73,7 +75,9 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     // Ktor HTTP Client Dependencies
-    implementation(libs.ktor.client.core)
+    // api: SDKConfig.networkClientEngine is a public HttpClientEngine, so an app calling SDKConfig(...)
+    // needs ktor-client-core on its compile classpath.
+    api(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)

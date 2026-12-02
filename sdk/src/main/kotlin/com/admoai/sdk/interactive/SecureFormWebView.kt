@@ -4,12 +4,18 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -17,6 +23,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.annotation.VisibleForTesting
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ProfileStore
@@ -43,8 +50,12 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
     private val contextWrapper = MutableContextWrapper(context.applicationContext ?: context)
     private val appContext: Context = contextWrapper.baseContext
 
+    /** What the app adds to its screen: a frame that keeps its place while the WebView inside is renewed. */
+    private val container: FrameLayout = FrameLayout(contextWrapper)
+
     @VisibleForTesting
-    internal val webView: WebView
+    internal var webView: WebView
+        private set
 
     /** Test seam: answers requests the page makes, in place of the network. */
     @VisibleForTesting
@@ -65,14 +76,10 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
     @Volatile
     private var launchUrl: String? = null
 
-    override val view: View get() = webView
+    override val view: View get() = container
 
     init {
-        webView = WebView(contextWrapper)
-        useOwnProfile(webView)
-        configure(webView.settings)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
-        webView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 (v.parent as? View)?.context?.let { contextWrapper.baseContext = it }
             }
@@ -81,17 +88,43 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 contextWrapper.baseContext = appContext
             }
         })
-        webView.webViewClient = object : WebViewClient() {
+        webView = newWebView()
+        container.addView(webView, match())
+    }
+
+    /**
+     * Replaces a WebView whose renderer is gone with a fresh one in the same frame, so the view the
+     * app holds stays valid. The new WebView loads nothing until [load].
+     */
+    override fun renew() {
+        if (destroyed) return
+        retire(webView)
+        replyProxy = null
+        launchRequested.set(false)
+        blockReported.set(false)
+        loadFailReported.set(false)
+        webView = newWebView()
+        container.addView(webView, match())
+    }
+
+    private fun newWebView(): WebView {
+        val created = WebView(contextWrapper)
+        useOwnProfile(created)
+        configure(created.settings)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(created, false)
+        // Every callback checks that its WebView is still the current one: a retired WebView never
+        // speaks for the form that replaced it.
+        created.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 // Cancelling a main-frame navigation the page started never reaches onPageStarted, so the
                 // app must be told here (at most once). The SDK's own loadUrl does not come through here.
-                if (request.isForMainFrame) reportBlocked()
+                if (request.isForMainFrame && view === webView) reportBlocked()
                 return true
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 if (request.isForMainFrame && !mainFrameAllowed(request)) {
-                    reportBlockedOnMain()
+                    reportBlockedOnMain(view)
                     return WebResourceResponse(
                         "text/plain",
                         "utf-8",
@@ -106,6 +139,7 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 val launch = launchUrl ?: return
+                if (view !== webView) return
                 if (url == null || url == "about:blank" || MainFrameGuard.sameAddress(url, launch)) return
                 view.stopLoading()
                 reportBlocked()
@@ -117,34 +151,92 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 errorResponse: WebResourceResponse
             ) {
                 val status = errorResponse.statusCode
-                if (request.isForMainFrame && status >= 400) reportLoadFailed(status)
+                if (request.isForMainFrame && status >= 400 && view === webView) reportLoadFailed(status)
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) reportLoadFailed(null)
+                if (request.isForMainFrame && view === webView) reportLoadFailed(null)
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                onRendererGone()
+                // Only the current WebView speaks for the form; a retired one is already gone.
+                if (view === webView) onRendererGone()
                 return true
             }
         }
-        webView.webChromeClient = object : WebChromeClient() {
+        // Nothing the page asks for reaches the viewer as a system prompt: windows, camera, microphone,
+        // location, file pickers and JavaScript dialogs are all refused without any UI.
+        created.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(
                 view: WebView,
                 isDialog: Boolean,
                 isUserGesture: Boolean,
                 resultMsg: android.os.Message
             ): Boolean = false
+
+            override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                callback?.invoke(origin, false, false)
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams
+            ): Boolean {
+                filePathCallback.onReceiveValue(null)
+                return true
+            }
+
+            override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.confirm()
+                return true
+            }
+
+            override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.cancel()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult
+            ): Boolean {
+                result.cancel()
+                return true
+            }
+
+            override fun onJsBeforeUnload(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.confirm()
+                return true
+            }
         }
-        WebViewCompat.addWebMessageListener(webView, BRIDGE_NAME, setOf(launchOrigin)) {
-                _,
+        // A long press on a link or an image opens no preview or menu; text fields keep theirs (paste).
+        created.setOnLongClickListener { v ->
+            when ((v as WebView).hitTestResult.type) {
+                WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
+                WebView.HitTestResult.IMAGE_TYPE -> true
+
+                else -> false
+            }
+        }
+        WebViewCompat.addWebMessageListener(created, BRIDGE_NAME, setOf(launchOrigin)) {
+                view,
                 message,
                 sourceOrigin,
                 isMainFrame,
                 proxy
             ->
-            if (isMainFrame &&
+            if (view === webView &&
+                isMainFrame &&
                 normalize(sourceOrigin.toString()) == normalize(launchOrigin) &&
                 message.type == WebMessageCompat.TYPE_STRING
             ) {
@@ -154,10 +246,26 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
                 }
             }
         }
+        return created
+    }
+
+    private fun retire(old: WebView) {
+        try {
+            WebViewCompat.removeWebMessageListener(old, BRIDGE_NAME)
+        } catch (_: Exception) {
+            // The view is going away either way.
+        }
+        container.removeView(old)
+        old.stopLoading()
+        old.destroy()
     }
 
     override fun load(url: String) {
         if (destroyed) return
+        // Loading the same address again (a retry) would be a same-document navigation for its
+        // fragment, and nothing would be fetched: a WebView that already loaded something is renewed
+        // first, so every load fetches the form page afresh.
+        if (webView.url != null) renew()
         launchUrl = url
         // A load the SDK asks for (the first one, or a retry after the page failed to arrive)
         // re-arms the one-page-load guard and the load-failure report; the page itself cannot.
@@ -194,14 +302,8 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
         onNavigationBlocked = {}
         onLoadFailed = {}
         replyProxy = null
-        try {
-            WebViewCompat.removeWebMessageListener(webView, BRIDGE_NAME)
-        } catch (_: Exception) {
-            // The view is going away either way.
-        }
-        (webView.parent as? ViewGroup)?.removeView(webView)
-        webView.stopLoading()
-        webView.destroy()
+        (container.parent as? ViewGroup)?.removeView(container)
+        retire(webView)
         contextWrapper.baseContext = appContext
     }
 
@@ -212,8 +314,9 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
         return MainFrameGuard.allow(request.method.orEmpty(), request.url.toString(), launch, already)
     }
 
-    private fun reportBlockedOnMain() {
-        Handler(Looper.getMainLooper()).post { reportBlocked() }
+    /** Reports a refused navigation of [source] on the main thread, only if it is still the current WebView. */
+    private fun reportBlockedOnMain(source: WebView) {
+        Handler(Looper.getMainLooper()).post { if (source === webView) reportBlocked() }
     }
 
     /** At most once per view, never after [destroy]. Main thread. */
@@ -249,10 +352,15 @@ internal class SecureFormWebView(context: Context, private val launchOrigin: Str
         settings.setSupportMultipleWindows(false)
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setGeolocationEnabled(false)
+        // The text selection toolbar keeps Copy and Paste but loses the items that leave the app.
+        settings.disabledActionModeMenuItems = WebSettings.MENU_ITEM_SHARE or
+            WebSettings.MENU_ITEM_WEB_SEARCH or WebSettings.MENU_ITEM_PROCESS_TEXT
     }
 
     internal companion object {
         const val BRIDGE_NAME = "AdmoaiBridge"
         const val PROFILE = "admoai_interactive_experience"
+        private fun match() =
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 }

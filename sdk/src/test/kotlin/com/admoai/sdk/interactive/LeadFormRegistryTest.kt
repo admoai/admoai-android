@@ -5,6 +5,7 @@ import com.admoai.sdk.Admoai
 import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.config.UserConfig
 import com.admoai.sdk.model.response.Creative
+import io.mockk.every
 import io.mockk.mockk
 import java.io.File
 import org.junit.After
@@ -31,7 +32,7 @@ class LeadFormRegistryTest {
     private val host = object : LeadFormHost {
         override fun onRequestClose(controller: LeadFormController) = Unit
 
-        override fun onOpenExternalLink(controller: LeadFormController, purpose: ExternalLinkPurpose, url: String) =
+        override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) =
             Unit
     }
 
@@ -64,7 +65,7 @@ class LeadFormRegistryTest {
     private fun create(): LeadFormController = Admoai.getInstance().createLeadFormController(
         mockk<Context>(relaxed = true),
         Creative(interactiveExperience = LeadFormFixtures.descriptor(System.currentTimeMillis() + 600_000)),
-        FormPresentation.FULL_SCREEN,
+        LeadFormPresentation.FULL_SCREEN,
         host
     )!!
 
@@ -175,7 +176,7 @@ class LeadFormRegistryTest {
         val got = sdk.createLeadFormController(
             mockk<Context>(relaxed = true),
             Creative(interactiveExperience = LeadFormFixtures.descriptor(System.currentTimeMillis() + 600_000)),
-            FormPresentation.FULL_SCREEN,
+            LeadFormPresentation.FULL_SCREEN,
             host
         )
         assertEquals(null, got)
@@ -291,5 +292,118 @@ class LeadFormRegistryTest {
         assertEquals(LeadFormState.Expired, forms.first().state.value)
         tracked(extra) { extra.prepare() }
         assertEquals(LeadFormState.Preparing, extra.state.value)
+    }
+
+    private fun makeVisible(c: LeadFormController) {
+        c.open()
+        val t = transportOf(c)
+        t.page("activated")
+        t.page("prefill-applied")
+        c.setVisible(true)
+    }
+
+    @Test
+    fun `a third prepared form waits and starts when a hidden form is shown`() {
+        val forms = hiddenForms()
+        val third = newForm()
+        tracked(third) { third.prepare() }
+        assertEquals(LeadFormState.Idle, third.state.value)
+        assertEquals(bound, pages.size)
+        // Showing a hidden form starts the waiting one by itself: no second prepare() is needed.
+        makeVisible(forms.first())
+        assertEquals(LeadFormState.Preparing, third.state.value)
+        assertEquals(bound + 1, pages.size)
+        assertEquals(1, pages.last().transport.loads.size)
+    }
+
+    @Test
+    fun `waiting forms start in the order they asked`() {
+        val forms = hiddenForms()
+        val third = newForm().also { it.prepare() }
+        val fourth = newForm().also { it.prepare() }
+        assertEquals(bound, pages.size)
+        forms[0].dispose()
+        assertEquals(LeadFormState.Preparing, third.state.value)
+        assertEquals(LeadFormState.Idle, fourth.state.value)
+        assertEquals(bound + 1, pages.size)
+        forms[1].dispose()
+        assertEquals(LeadFormState.Preparing, fourth.state.value)
+        assertEquals(bound + 2, pages.size)
+    }
+
+    @Test
+    fun `a form that ends frees its place for a waiting form`() {
+        val forms = hiddenForms()
+        val waiting = newForm().also { it.prepare() }
+        assertEquals(LeadFormState.Idle, waiting.state.value)
+        transportOf(forms.first()).page("fatal-error")
+        assertTrue(forms.first().state.value is LeadFormState.Failed)
+        assertEquals(LeadFormState.Preparing, waiting.state.value)
+        assertEquals(1, pages.last().transport.loads.size)
+    }
+
+    @Test
+    fun `opening a waiting form loads it at once`() {
+        hiddenForms()
+        val waiting = newForm().also { it.prepare() }
+        assertEquals(LeadFormState.Idle, waiting.state.value)
+        waiting.open()
+        assertEquals(LeadFormState.Preparing, waiting.state.value)
+        assertEquals(bound + 1, pages.size)
+        assertEquals(1, pages.last().transport.loads.size)
+    }
+
+    @Test
+    fun `initializing the SDK again closes every open form`() {
+        // The first initialization of a fresh SDK has no form to close and must not fail.
+        Admoai.resetForTesting()
+        Admoai.initialize(
+            SDKConfig(baseUrl = "https://test.admoai.com", apiVersion = "2025-11-01", networkClientEngine = null)
+        )
+        val sdk = Admoai.getInstance()
+        sdk.secureFormSurfaceAvailable = { true }
+        sdk.leadFormScheduler = scheduler
+        sdk.leadFormTransportFactory = { _, _ -> Page().also { pages += it }.transport }
+        sdk.enableInteractiveExperiences(provider())
+        val c = newForm().also { prepare(it) }
+        assertEquals(LeadFormState.Prepared, c.state.value)
+        Admoai.initialize(
+            SDKConfig(baseUrl = "https://test.admoai.com", apiVersion = "2025-11-01", networkClientEngine = null)
+        )
+        assertEquals(LeadFormState.Disposed, c.state.value)
+    }
+
+    @Test
+    fun `the form keeps only the application context`() {
+        val appContext = mockk<Context>(relaxed = true)
+        val activity = mockk<Context>(relaxed = true)
+        every { activity.applicationContext } returns appContext
+        val received = mutableListOf<Context>()
+        Admoai.getInstance().leadFormTransportFactory = { ctx, _ ->
+            received += ctx
+            Page().also { pages += it }.transport
+        }
+        val c = Admoai.getInstance().createLeadFormController(
+            activity,
+            Creative(interactiveExperience = LeadFormFixtures.descriptor(System.currentTimeMillis() + 600_000)),
+            LeadFormPresentation.FULL_SCREEN,
+            host
+        )!!
+        c.prepare()
+        assertEquals(1, received.size)
+        assertTrue(received.single() === appContext)
+    }
+
+    @Test
+    fun `a form that fails for now frees its place for a waiting form`() {
+        val forms = hiddenForms()
+        val waiting = newForm().also { it.prepare() }
+        assertEquals(LeadFormState.Idle, waiting.state.value)
+        transportOf(forms.first()).gone() // the hidden form's renderer is lost before activation
+        assertEquals(LeadFormState.Failed("renderer_gone", true), forms.first().state.value)
+        assertEquals(LeadFormState.Preparing, waiting.state.value)
+        assertEquals(1, pages.last().transport.loads.size)
+        forms.first().retry()
+        assertEquals(LeadFormState.Preparing, forms.first().state.value)
     }
 }

@@ -74,3 +74,41 @@ Feature: Lead Generation forms are bounded and never outlive the user they were 
     Given as many hidden prepared forms as the contract allows
     When one of them expires
     Then another form can prepare
+
+  Scenario: a third prepared form waits and starts when a hidden form is shown
+    Given as many hidden prepared forms as the contract allows, and one more asked to prepare
+    When one of the hidden forms becomes visible
+    Then the waiting form loads
+
+  Scenario: waiting forms start in the order they asked
+    Given as many hidden prepared forms as the contract allows, and two more asked to prepare
+    When one hidden form is disposed
+    Then the first waiting form loads and the second still waits
+    And when another hidden form is disposed, the second waiting form loads
+
+  Scenario: a form that ends frees its place for a waiting form
+    Given as many hidden prepared forms as the contract allows, and one more asked to prepare
+    When one of the hidden forms fails and cannot be retried
+    Then the waiting form loads
+
+  Scenario: opening a waiting form loads it at once
+    Given as many hidden prepared forms as the contract allows, and one more asked to prepare
+    When the viewer opens the waiting form
+    Then it loads at once without waiting for a place
+
+  Scenario: initializing the SDK again closes every open form
+    Given an app that opted in and holds an open form
+    When the app initializes the SDK again, as at logout or account switch
+    Then the form is disposed
+    And the first initialization closes nothing
+
+  Scenario: the form keeps only the application context
+    Given an app that creates a form from an Activity
+    When the form builds its secure view
+    Then the view is built from the application context, not the Activity
+
+  Scenario: a form that fails for now frees its place for a waiting form
+    Given two hidden prepared forms and a third waiting for a place
+    When one hidden form fails with a failure that can be retried
+    Then the waiting form starts
+    And the failed form can still be retried

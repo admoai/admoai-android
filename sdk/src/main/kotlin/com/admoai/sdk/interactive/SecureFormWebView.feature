@@ -61,9 +61,31 @@ Feature: The form runs in a WebView that only the form's own origin can talk to
   Scenario: the form view is locked down
     Given a form view
     Then file access, content access, mixed content, multiple windows and DOM storage are off
+    And the text selection toolbar offers nothing that leaves the app
 
   Scenario: destroying the view removes the bridge
     Given a form view whose page has posted a message
     When the view is destroyed
     Then later posts from the page reach nothing
     And the view is detached from its parent
+
+  Scenario: a renewed view keeps its place and reaches the form again
+    Given a form view whose page has posted a message
+    When the view is renewed and the form is loaded again
+    Then the app still holds the same view in the same parent
+    And the reloaded page reaches the app
+
+  Scenario: loading the form again fetches the page again
+    Given a form view whose page has posted a message
+    When the same launch address is loaded again
+    Then the page is fetched a second time and reaches the app again
+
+  Scenario: the form cannot ask for the camera, the microphone, the location or a dialog
+    Given a form view
+    When the page asks for the camera and microphone, the location, and shows an alert, a confirm and a prompt
+    Then every request is refused without any prompt to the viewer
+
+  Scenario: a form shown in a screen cannot raise a dialog or a permission prompt
+    Given a form view attached to a screen the viewer sees
+    When the page asks for the camera and microphone, the location, and shows an alert, a confirm and a prompt
+    Then every request is refused without any prompt to the viewer

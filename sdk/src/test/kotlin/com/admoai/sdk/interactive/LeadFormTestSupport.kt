@@ -25,6 +25,7 @@ internal class FakeTransport : BridgeTransport {
     val loads = mutableListOf<String>()
     val sent = mutableListOf<String>()
     var destroyed = 0
+    var renewed = 0
     var firstListener: ((String) -> Unit)? = null
     var listener: (String) -> Unit = {}
     var gone: () -> Unit = {}
@@ -59,6 +60,10 @@ internal class FakeTransport : BridgeTransport {
 
     override fun setOnLoadFailed(listener: (httpStatus: Int?) -> Unit) {
         loadFailed = listener
+    }
+
+    override fun renew() {
+        renewed++
     }
 
     override fun destroy() {
@@ -126,6 +131,8 @@ internal class FakeScheduler : LeadFormScheduler {
         timers += timer
         return { timer.cancelled = true }
     }
+
+    override fun now(): Long = now
 
     fun advance(ms: Long) {
         now += ms

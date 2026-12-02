@@ -233,3 +233,159 @@ Feature: An app prepares and opens a Lead Generation form through one controller
     When the app passes the system back button to the controller
     Then the press is consumed
     And the form was told to go back
+
+  Scenario: a page that never says it is ready fails for now and a retry loads it again
+    Given the app prepared the controller
+    When the form page does not report ready within the contract's time
+    Then the controller failed with a failure that can be retried
+    And a retry loads the form again in the same view
+
+  Scenario: a form that never answers a step fails for now and keeps the viewer's tap
+    Given a prepared controller the viewer tapped
+    When the form does not answer the activation within the contract's time
+    Then the controller failed with a failure that can be retried
+    And after a retry and the form's preparation the form is activated without another tap
+
+  Scenario: a prefill the form never applies fails for now
+    Given an opened controller whose prefill was sent
+    When the form does not apply it within the contract's time
+    Then the controller failed with a failure that can be retried
+
+  Scenario: a tap after a failure that can be retried retries and opens the form
+    Given a controller whose preparation failed with a failure that can be retried
+    When the viewer taps
+    Then the preparation is retried
+    And the form is activated once it is prepared
+
+  Scenario: a form that recovers by itself after a failure is followed
+    Given a controller whose activation failed with a failure that can be retried
+    When the form activates by itself
+    Then the controller prefills it and makes it ready to show
+    And a form that prepares by itself after a failed preparation is prepared
+
+  Scenario: a page whose bridge the SDK cannot speak ends the form
+    When the form page reports a bridge version this SDK does not know
+    Then the controller failed with a bridge error that cannot be retried
+    And its view was released
+
+  Scenario: a renderer lost before activation can be retried in a fresh view and keeps the tap
+    Given a prepared controller the viewer tapped
+    When the system ends the form's renderer before the form was activated
+    Then the controller failed with a failure that can be retried
+    And a retry renews the view and loads the form again
+    And the form is activated once it is prepared, without another tap
+
+  Scenario: a form view that cannot be created ends the form without crashing the app
+    When the device cannot create the form's view
+    Then preparing does not throw
+    And the controller failed with an unavailable surface that cannot be retried
+    And the app still gets a view to remove
+
+  Scenario: the website click is reported only when the website link was handed to the app
+    Given a visible controller whose form was not submitted in this session
+    When the form asks to open the website and reports a website click
+    Then no link is handed to the app and no website click is reported
+    And after a submission the website link goes to the app and its click is reported once
+
+  Scenario: a device clock set wrong neither expires a fresh form nor keeps an old one
+    Given a descriptor whose deadline was measured on the server's clock
+    When the device clock is far ahead of the server
+    Then the form still prepares
+    And once the server's deadline passed on the monotonic clock the form expires
+
+  Scenario: a form that expires releases its view
+    Given a prepared controller
+    When the viewer taps after the preparation expired
+    Then the controller expired
+    And its view was released
+
+  Scenario: a form event is tried again when the network fails
+    Given an opted-in SDK whose tracking server fails
+    When the form reports its opening
+    Then the event is tried three times, waiting one then two seconds
+    And an event the server refuses is not tried again
+
+  Scenario: a page that becomes ready after its deadline is followed
+    Given a controller whose page did not report ready in time
+    When the page reports ready and prepared after all
+    Then the controller is prepared without a retry
+
+  Scenario: a page that restarts after a failed preparation keeps the viewer's tap
+    Given a controller the viewer tapped whose preparation failed with a failure that can be retried
+    When the page starts again and reports it is prepared
+    Then the form is activated without another tap
+
+  Scenario: the form keeps handing out the same view after it ended
+    Given a controller whose view the app holds
+    When the form ends for good
+    Then the controller still hands out that same view until it is disposed
+
+  Scenario: a website click reported before its link is counted once the link is handed over
+    Given a submitted controller
+    When the form reports the website click before it asks to open the website
+    Then nothing is counted until the link is handed to the app
+    And then the website click is counted once
+
+  Scenario: a deadline does not run while the app is in the background
+    Given the app prepared the controller
+    When the app goes to the background before the form page reports ready
+    Then no time passes on the deadline while the app is away
+    And on return the deadline runs on with the time it had left
+
+  Scenario: a refused message the form waits for ends the form
+    Given a controller waiting for the form to report it is prepared
+    When the form sends a prepared message the SDK refuses
+    Then the controller failed with a bridge error that cannot be retried, at once
+
+  Scenario: a ready form the app never shows fails for now and a retry shows it again
+    Given a controller ready to show
+    When the app does not report the form on screen within 30 seconds
+    Then the controller failed with a failure that can be retried
+    And a retry shows the same page again without reloading it
+
+  Scenario: a form the app shows while it loads becomes visible as soon as it is ready
+    Given the app put the form's view on screen under its loading UI right after the tap
+    When the form is ready
+    Then the controller is visible at once
+
+  Scenario: a form that never answers its preparation fails for now
+    Given the form page reported ready
+    When the form does not report it is prepared within the contract's time
+    Then the controller failed with a failure that can be retried
+
+  Scenario: a deadline does nothing once its step answered or the form was disposed
+    Given a controller whose form reported it is prepared, and another the app disposed while it loaded
+    When more than every deadline passes
+    Then the first is still prepared and the second still disposed
+
+  Scenario: a form view that cannot be created again on a retry ends the form
+    Given a controller whose page failed to load for now
+    When the retry cannot create a fresh form view
+    Then the controller failed with an unavailable surface that cannot be retried, without throwing
+
+  Scenario: a controller from the SDK counts only foreground time
+    Given an opted-in SDK whose app goes to the background
+    When the SDK hands out a controller that prepares its form
+    Then its deadline does not run while the app is away
+
+  Scenario: a device that cannot create the form view turns Lead Generation off and says so
+    Given an opted-in SDK on a device whose WebView cannot be created on the main thread
+    When a controller prepares its form
+    Then the form ends with an unavailable surface
+    And the SDK warns once that Lead Generation forms are off until the app restarts
+    And requests stop declaring support and no further controller is handed out
+
+  Scenario: a form view created off the main thread ends only that form
+    Given a controller prepared off the main thread, where a WebView cannot be created
+    Then that form ends with an unavailable surface
+    And the device is not marked as unable to host forms
+
+  Scenario: a ready form whose visibility cannot be told to it is still bounded
+    Given a controller the app reported on screen, whose transport cannot send the visibility
+    When the form is ready
+    Then the controller fails for now after 30 seconds instead of staying ready for ever
+
+  Scenario: a tap on a ready form that timed out unseen shows it, even after the preparation deadline
+    Given a ready form that the app did not show within 30 seconds
+    When the viewer taps it after the 15-minute preparation deadline
+    Then the same form is shown again, as a retry would
