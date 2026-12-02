@@ -3194,9 +3194,11 @@ On the viewer's tap, in this order:
 6. Always offer a way out: a Close control while it loads and after a failure (and, inline, all
    the time; see [Step 7](#step-7-closing)).
 
-A form that is ready but that your app does not report on screen within **30 seconds** (counted
-only while the app is in the foreground) fails with `temporary_failure`, retryable. `retry()` then
-shows the same form again, with no reload.
+A form that is ready but that your app does not report on screen within **30 seconds** fails with
+`temporary_failure`, retryable; `retry()` then shows the same form again, with no reload. The 30
+seconds count only while the app is in the foreground **and the form's view is on screen**
+(attached, shown, at least partly visible): a viewer who scrolls the form away or opens another
+screen before it is shown comes back to the form, never to a failure.
 
 `LeadForms.tap` in the [Quick start](#lead-generation-quick-start) does steps 1 to 3, and both Quick start screens
 do steps 4 to 6. A second tap never fires a
@@ -3410,7 +3412,8 @@ retry and Close controls need content descriptions like the rest of your UI.
 lifecycle, `ProcessLifecycleOwner`; if your app removed the androidx.startup provider that sets it
 up, the time limits also count the time in the background). Every wait of the form's start-up,
 and the 30 seconds a ready form waits to be shown, pause while the app is in the background or the
-phone is locked, and resume on return. A viewer who switches apps mid-load comes back to a form
+phone is locked, and resume on return. The 30 seconds also pause while the form's view is off
+screen. A viewer who switches apps mid-load comes back to a form
 that is still loading, not to a failure. The 15-minute deadline of a served creative is the
 server's and does not pause.
 
