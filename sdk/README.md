@@ -2456,8 +2456,10 @@ lives, not as long as a screen instance, so a form survives a rotation (see
 [Platform notes](#platform-notes)). Each form is tied to the **screen** that shows its creative,
 given as a `LifecycleOwner`: the Activity in an app with one screen per Activity; in a
 single-Activity app, the Fragment's `viewLifecycleOwner` or, in Compose,
-`LocalLifecycleOwner.current` (the navigation destination). When that screen goes away for good, its
-forms are closed and their WebViews freed. `LeadForms` fires the impression and the click once
+`LocalLifecycleOwner.current` (the navigation destination). A Compose app that changes screens
+without Navigation Compose has one `LifecycleOwner`, the Activity, so an opened inline form there
+lives until its Close button or until the Activity finishes. When that screen goes away for good,
+its forms are closed and their WebViews freed. `LeadForms` fires the impression and the click once
 each, closes forms, and opens the form's links.
 
 ```kotlin
@@ -2583,10 +2585,13 @@ object LeadForms : LeadFormHost {
     }
 
     /**
-     * Closes the forms of [screen] when it is destroyed. A screen recreated by the system (a rotation,
-     * or an Activity the system destroyed without finishing it) keeps a form the viewer opened until a
-     * screen claims it again through the same creative, or until a screen goes away for good; a form
-     * never opened is closed either way, since a recreated screen usually shows a new ad.
+     * Closes the forms of [screen] when it is destroyed. A screen recreated by the system keeps a form
+     * the viewer opened until a screen claims it again through the same creative, or until a screen
+     * goes away for good; a form never opened is closed either way, since a recreated screen usually
+     * shows a new ad. "Recreated" means a configuration change (rotation) for any screen, and, only
+     * when the screen is the Activity itself, an Activity the system destroyed without finishing it.
+     * A Fragment view or a navigation destination destroyed outside a configuration change counts as
+     * gone for good (so with "Don't keep activities" its forms are closed).
      */
     private fun closeWithScreen(screen: LifecycleOwner, activity: Activity, formInstanceId: String) {
         val forms = screens.getOrPut(screen) {
@@ -2689,19 +2694,30 @@ fun showAd(screen: LifecycleOwner, placementKey: String, creativeView: View, ren
     }
 }
 
-/** Runs [block] once, the first time at least half of this view is on screen. */
+/**
+ * Runs [block] once, the first time at least half of this view is on screen. It watches only while
+ * the view is attached, so a view that is never half visible leaves nothing behind when it goes.
+ */
 fun View.doOnceHalfVisible(block: () -> Unit) {
     val visible = Rect()
-    val listener = object : ViewTreeObserver.OnPreDrawListener {
+    var attachListener: View.OnAttachStateChangeListener? = null
+    val preDraw = object : ViewTreeObserver.OnPreDrawListener {
         override fun onPreDraw(): Boolean {
             if (isShown && height > 0 && getGlobalVisibleRect(visible) && visible.height() * 2 >= height) {
                 viewTreeObserver.removeOnPreDrawListener(this)
+                attachListener?.let { removeOnAttachStateChangeListener(it) }
                 block()
             }
             return true
         }
     }
-    viewTreeObserver.addOnPreDrawListener(listener)
+    attachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = v.viewTreeObserver.addOnPreDrawListener(preDraw)
+
+        override fun onViewDetachedFromWindow(v: View) = v.viewTreeObserver.removeOnPreDrawListener(preDraw)
+    }
+    addOnAttachStateChangeListener(attachListener)
+    if (isAttachedToWindow) viewTreeObserver.addOnPreDrawListener(preDraw)
 }
 ```
 
@@ -3022,10 +3038,8 @@ fun LeadGenerationCard(creative: Creative, creativeContent: @Composable () -> Un
                     Modifier
                         .fillMaxSize()
                         .background(Color.White)
-                        // The form under the overlay gets no touch while it loads or failed.
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
-                        },
+                        // Taps stop here, not on the form under it; a swipe still scrolls the feed.
+                        .pointerInput(Unit) {},
                     contentAlignment = Alignment.Center
                 ) {
                     if (state is LeadFormState.Failed) {
