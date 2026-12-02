@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "admoai-android-sdk"
 include(":sdk")
+include(":readme-snippets")

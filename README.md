@@ -13,7 +13,8 @@ AdMoai Android SDK provides a comprehensive native advertising solution for Andr
 - **Native Ad Formats** - Seamlessly integrated native advertising
 - **Journey Ads** - Multi-stage, single-advertiser takeovers across one user activity
 - **Lead Generation forms** - A native creative whose tap opens a form inside your app.
-  Read [Lead Generation forms](./sdk/README.md#lead-generation-forms) before integrating
+  Read [Lead Generation forms](#lead-generation-forms) before integrating: your app fires the
+  creative's impression and its one click, and the SDK drives the form
 - **Sponsored Pin Locations** - Promote an advertiser's real places as pins on your map.
   Read [Sponsored Pin Locations](./sdk/README.md#sponsored-pin-locations) before integrating:
   the SDK renders nothing and never infers that a pin was seen, so the measurement contract
@@ -142,6 +143,33 @@ report. A tap that opens a card is free; a click that opens the shop is billable
 > which beacon to fire for a view, a tap and a destination click, and why attribution is per
 > location. This page deliberately does not summarise it — a partial copy would drift out of
 > date and mislead.
+
+
+## Lead Generation forms
+
+A Lead Generation creative is a native creative whose tap opens a form that Admoai hosts. The form
+runs inside your app, inline in the creative's card or full screen. The viewer fills it in without
+leaving your app, prefilled with the Standard values you hold (name, email, phone and four more;
+there are no Custom keys), and the lead goes to the advertiser.
+
+**Lead Generation forms put four obligations on your app.**
+1. Opt in with `enableInteractiveExperiences` on `apiVersion = "2025-11-01"`.
+2. Fire the creative's impression and its **one** click yourself. Call `open()` first, and fire the
+   click only when the form will open.
+3. Show your own loading and retry UI, and answer every `LeadFormState`.
+4. Open the form's links in a Custom Tab, and close forms when the signed-in user changes.
+
+The SDK prepares the form hidden, prefills it after the tap, reports its form events and recovers
+from failures. It never fires the click and never shows a form the viewer did not ask for.
+SDK 1.10.0 or newer is required.
+
+> 📖 **The full integration guide lives in [`sdk/README.md` → Lead Generation forms](./sdk/README.md#lead-generation-forms).**
+> It is written so a developer, or the AI coding agent they point at it, can implement from it alone:
+> requirements and imports, a compile-ready quick start (full screen and inline), the seven Standard
+> keys, the descriptor and its 15-minute deadline, prewarm, the tap order, values, every state, every
+> close path, the Website button, a request-to-tracking table, every error code, Journey Lead Forms,
+> rotation and process death, and testing. This page deliberately does not summarise it: a partial
+> copy would drift out of date and mislead.
 
 
 ## Audience Signals
