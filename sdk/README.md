@@ -3090,6 +3090,10 @@ The declaration says that the app can open a form, and it names the Standard key
 holds **right now** (`availableKeys()`). **Only key names leave the app with the request, never a
 value.**
 
+**Without the opt-in, this app is never served a Lead Generation ad**; the placement's other ads
+serve as usual. **The key list never decides whether an ad is served**: it only decides which fields
+arrive prefilled, and an empty list is valid.
+
 A key in the declaration is a promise: if a form asks for that key after the viewer taps, your
 provider can supply its value. Declare only what you hold for the signed-in user at that moment.
 
@@ -3459,6 +3463,8 @@ arrive on the main thread.
 
 Do:
 - Set `apiVersion = "2025-11-01"` and call `enableInteractiveExperiences` once at startup.
+- Know that without the opt-in this app is never served a Lead Generation ad, and that the key list
+  only decides which fields arrive prefilled, never whether an ad is served (an empty list is valid).
 - Hide a creative whose `interactiveExperience` is `Unsupported`, or whose
   `createLeadFormController` returned null.
 - On tap: `open()` first, read `state.value`, then `fireClick` once, only when the state is not
