@@ -73,15 +73,16 @@ class ManifestLeadGenerationTest {
     }
 
     @Test
-    fun `schemaVersion 8 is executed and 9 is refused`() {
+    fun `schemaVersion 9 is executed and 10 is refused`() {
         checkSchemaVersion(6)
         checkSchemaVersion(7)
         checkSchemaVersion(8)
+        checkSchemaVersion(9)
         try {
-            checkSchemaVersion(9)
-            fail("schemaVersion 9 must be refused")
+            checkSchemaVersion(10)
+            fail("schemaVersion 10 must be refused")
         } catch (e: IllegalStateException) {
-            assertTrue(e.message.orEmpty().contains("schemaVersion 9"))
+            assertTrue(e.message.orEmpty().contains("schemaVersion 10"))
         }
     }
 

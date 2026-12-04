@@ -1,12 +1,14 @@
 package com.admoai.sdk.e2e
 
 import com.admoai.sdk.Admoai
+import com.admoai.sdk.LatencyResponse
 import com.admoai.sdk.SlideStep
 import com.admoai.sdk.checkClickKeys
 import com.admoai.sdk.checkContentKeys
 import com.admoai.sdk.checkDispatchedBeacons
 import com.admoai.sdk.checkEngineAcceptedEveryBeacon
 import com.admoai.sdk.checkJourneyStageKey
+import com.admoai.sdk.checkLatencyPair
 import com.admoai.sdk.checkMetadata
 import com.admoai.sdk.checkSlides
 import com.admoai.sdk.checkStyleIn
@@ -43,6 +45,7 @@ import com.admoai.sdk.utils.isSkippable
 import com.admoai.sdk.utils.isVastTagDelivery
 import com.admoai.sdk.utils.isVastXmlDelivery
 import com.admoai.sdk.utils.journeyInstanceId
+import com.admoai.sdk.withoutTimingValues
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.cio.CIO
@@ -110,14 +113,15 @@ private fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)
  * and version 8 only adds `expect.creative.interactiveExperience` (both executed below); every version-6
  * scenario is unchanged, so a runner that executes 8 executes 7 and 6.
  */
-internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8)
+internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9)
 
 /** Refuses a manifest `schemaVersion` this runner does not execute. */
 internal fun checkSchemaVersion(schemaVersion: Int?) {
     check(schemaVersion in SUPPORTED_SCHEMA_VERSIONS) {
         "e2e-scenarios.json is schemaVersion $schemaVersion; this runner knows schemaVersions " +
-            "${SUPPORTED_SCHEMA_VERSIONS.sorted()} (7 only adds request.interactiveExperience and 8 only adds " +
-            "expect.creative.interactiveExperience, so a runner that executes 8 executes 7 and 6); " +
+            "${SUPPORTED_SCHEMA_VERSIONS.sorted()} (7 only adds request.interactiveExperience, 8 only adds " +
+            "expect.creative.interactiveExperience and 9 only adds latencyPair, so a runner that executes 9 " +
+            "executes 8, 7 and 6); " +
             "fixtureScenarios and their slideTracking run as unit tests in " +
             "FixtureScenariosTest, and a runner must refuse a schemaVersion it does not execute"
     }
@@ -213,6 +217,11 @@ private fun runManifestScenario(entry: JsonObject, baseUrl: String, defaultVersi
     val version = manifestApiVersion(request.str("apiVersion"), defaultVersion)
     val pinTracking = entry["pinTracking"] as? JsonObject
     val slideTracking = entry["slideTracking"] as? JsonObject
+    val latencyPair = entry["latencyPair"] as? JsonObject
+    if (latencyPair != null) {
+        refuseUnknownKeys("${entry.str("id")} latencyPair", latencyPair.keys, EXECUTED_LATENCY_PAIR_KEYS)
+        expect(expect.str("outcome") == "served", "${entry.str("id")}: a latencyPair requires expect.outcome served")
+    }
     if (slideTracking != null) {
         refuseUnknownKeys("${entry.str("id")} slideTracking", slideTracking.keys, setOf("steps", "expect"))
         expect(
@@ -220,7 +229,7 @@ private fun runManifestScenario(entry: JsonObject, baseUrl: String, defaultVersi
             "${entry.str("id")}: a live slideTracking requires expect.outcome served and expect.creative.slides"
         )
     }
-    if (pinTracking != null || slideTracking != null) {
+    if (pinTracking != null || slideTracking != null || latencyPair != null) {
         // The SDK's own transport, recorded: every tracking GET it sends is observed on its way to
         // the real engine, which is the only place "sent once" can be proven.
         reconfigure(baseUrl, version, BeaconRecorder.engine())
@@ -350,6 +359,13 @@ private fun runManifestScenario(entry: JsonObject, baseUrl: String, defaultVersi
         (expect["creative"] as? JsonObject)?.let { assertCreative(creatives.first(), it, receivedAtMillis) }
         slideTracking?.let {
             val note = runSlideTracking(entry.str("id")!!, it, creatives.first())
+            println("          · ${entry.str("id")}: $note")
+        }
+        latencyPair?.let {
+            val note = runLatencyPair(entry.str("id")!!, it) {
+                runBlocking { Admoai.getInstance().requestAds(built).first() }
+                    .data.orEmpty().firstOrNull()?.creatives?.firstOrNull()
+            }
             println("          · ${entry.str("id")}: $note")
         }
         pinTracking?.let {
@@ -688,7 +704,7 @@ private fun runPinTracking(
     val deadline = System.currentTimeMillis() + 10_000
     while (BeaconRecorder.tracking().size < expectedTotal && System.currentTimeMillis() < deadline) Thread.sleep(50)
     Thread.sleep(1_500)
-    val sent = BeaconRecorder.tracking()
+    val sent = BeaconRecorder.tracking().map(::withoutTimingValues)
     val counts = sent.groupingBy { it }.eachCount()
     val e = pinTracking["expect"]!!.jsonObject
 
@@ -785,7 +801,7 @@ private fun runSlideTracking(id: String, slideTracking: JsonObject, creative: Cr
         while (BeaconRecorder.tracking().size < wanted && System.currentTimeMillis() < deadline) Thread.sleep(50)
         Thread.sleep(1_500)
         val sent = BeaconRecorder.tracking()
-        checkDispatchedBeacons(id, e["beacons"], creative, dispatched.toList())
+        checkDispatchedBeacons(id, e["beacons"], creative, dispatched.map(::withoutTimingValues))
         expect(sent.size == wanted, "exactly $wanted tracking GETs reach the engine, nothing stray (got ${sent.size})")
         if (e.bool("engineAcceptsEveryBeacon") == true) {
             val answerDeadline = System.currentTimeMillis() + 10_000
@@ -798,6 +814,97 @@ private fun runSlideTracking(id: String, slideTracking: JsonObject, creative: Cr
     } finally {
         sdk.beaconObserver = null
     }
+}
+
+/** A `latencyPair` takes exactly these keys, and its `fire` items and `expect` keys are closed lists. */
+internal val EXECUTED_LATENCY_PAIR_KEYS = setOf("responses", "fire", "expect")
+internal val EXECUTED_LATENCY_PAIR_FIRE = setOf("impression", "click", "custom")
+internal val EXECUTED_LATENCY_PAIR_EXPECT_KEYS = setOf(
+    "everyBeaconCarriesPair",
+    "samePairWithinResponse",
+    "distinctIdAcrossResponses",
+    "engineAcceptsEveryBeacon"
+)
+
+/**
+ * A live `latencyPair` replays what an app does with the answers it is served: [fetch] makes the
+ * scenario's request again (`responses` times, one after the other, through the public `requestAds`),
+ * and for each answer the first creative's beacons in `fire` go out through the SDK's own helpers
+ * (`impression` -> `fireImpression(tracking, "default")`, `click` -> `fireClick(tracking, "default")`
+ * or the first click key, `custom` -> `fireCustomEvent` with the first custom key). What the SDK put
+ * on the wire is judged by [checkLatencyPair].
+ */
+private fun runLatencyPair(id: String, latencyPair: JsonObject, fetch: () -> Creative?): String {
+    val sdk = Admoai.getInstance()
+    val e = latencyPair["expect"]!!.jsonObject
+    refuseUnknownKeys("$id latencyPair.expect", e.keys, EXECUTED_LATENCY_PAIR_EXPECT_KEYS)
+    val fire = latencyPair["fire"]!!.jsonArray.map { (it as JsonPrimitive).content }
+    refuseUnknownKeys("$id latencyPair.fire", fire.toSet(), EXECUTED_LATENCY_PAIR_FIRE)
+    val responses = latencyPair.int("responses")!!
+    val result = mutableListOf<LatencyResponse>()
+    val answers = mutableListOf<Pair<String, Int>>()
+    var sentTotal = 0
+    repeat(responses) { n ->
+        val creative = fetch() ?: expectationFailure("$id: response ${n + 1} served no creative")
+        val tracking = creative.tracking
+        val served = mutableListOf<String>()
+        // The decision itself went through the recorder too; only the beacons count.
+        BeaconRecorder.clear()
+        for (item in fire) {
+            when (item) {
+                "impression" -> {
+                    served += tracking.impressions.orEmpty().firstOrNull { it.key == "default" }?.url
+                        ?: expectationFailure("$id: the creative serves no default impression beacon")
+                    sdk.fireImpression(tracking, "default")
+                }
+
+                "click" -> {
+                    val click =
+                        tracking.clicks.orEmpty().let { all ->
+                            all.firstOrNull { it.key == "default" }
+                                ?: all.firstOrNull()
+                        }
+                            ?: expectationFailure("$id: the creative serves no click beacon")
+                    served += click.url
+                    sdk.fireClick(tracking, click.key)
+                }
+
+                else -> {
+                    val custom = tracking.custom.orEmpty().firstOrNull()
+                        ?: expectationFailure("$id: the creative serves no custom beacon")
+                    served += custom.url
+                    sdk.fireCustomEvent(tracking, custom.key)
+                }
+            }
+        }
+        val deadline = System.currentTimeMillis() + 10_000
+        while (BeaconRecorder.tracking().size < fire.size && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        Thread.sleep(500)
+        val sent = BeaconRecorder.tracking()
+        val answerDeadline = System.currentTimeMillis() + 10_000
+        while (BeaconRecorder.trackingAnswers().size < sent.size && System.currentTimeMillis() < answerDeadline) {
+            Thread.sleep(50)
+        }
+        answers += BeaconRecorder.trackingAnswers()
+        sentTotal += sent.size
+        result += LatencyResponse(
+            served = served,
+            recorded = sent
+        )
+        expect(
+            sent.size == fire.size,
+            "response ${n + 1}: exactly ${fire.size} tracking GETs reach the engine (got ${sent.size})"
+        )
+    }
+    val failures = checkLatencyPair(
+        result,
+        everyBeaconCarriesPair = e.bool("everyBeaconCarriesPair") == true,
+        samePairWithinResponse = e.bool("samePairWithinResponse") == true,
+        distinctIdAcrossResponses = e.bool("distinctIdAcrossResponses") == true
+    )
+    expect(failures.isEmpty(), "latencyPair: " + failures.joinToString("; "))
+    if (e.bool("engineAcceptsEveryBeacon") == true) checkEngineAcceptedEveryBeacon(sentTotal, answers)
+    return "$responses response(s), ${fire.size} beacon(s) each, $sentTotal sent in total"
 }
 
 /**

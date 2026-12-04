@@ -281,3 +281,86 @@ internal fun parseSlideStep(id: String, step: JsonObject): SlideStep {
 
 private fun fireClickRefused(id: String, step: JsonObject): Nothing =
     expectationFailure("$id: slideTracking step $step: fireClick must be null or a click key string")
+
+/**
+ * What the app fired for one decision response, for `latencyPair`: [served] is every first-party
+ * beacon URL the creative served for the beacons the scenario fires, and [recorded] is the
+ * `/v1/tracking` URLs the SDK put on the wire for that response.
+ */
+internal data class LatencyResponse(val served: List<String>, val recorded: List<String>)
+
+private val LATENCY_KEY = "sdk_decision_latency_ms"
+private val REQUEST_ID_KEY = "sdk_decision_request_id"
+private val LATENCY_VALUE = Regex("^(0|[1-9][0-9]*)$")
+private val REQUEST_ID_VALUE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+private val PAIR_SUFFIX = Regex("[?&]$LATENCY_KEY=([^&#]*)&$REQUEST_ID_KEY=([^&#]*)$")
+
+/**
+ * `latencyPair` (schemaVersion 9). Pure: returns one message per failed claim, empty when all hold.
+ * `everyBeaconCarriesPair`: each recorded URL ends with the two keys, each exactly once, a decimal
+ * integer latency and a lowercase UUID v4, and removing them gives back a served URL byte for byte.
+ * `samePairWithinResponse`: one (latency, id) per response. `distinctIdAcrossResponses`: the ids of
+ * different responses differ.
+ */
+internal fun checkLatencyPair(
+    responses: List<LatencyResponse>,
+    everyBeaconCarriesPair: Boolean,
+    samePairWithinResponse: Boolean,
+    distinctIdAcrossResponses: Boolean
+): List<String> {
+    val failures = mutableListOf<String>()
+    val pairsPerResponse = responses.map { mutableListOf<Pair<String, String>>() }
+    responses.forEachIndexed { r, response ->
+        val label = "response ${r + 1}"
+        if (response.recorded.size != response.served.size) {
+            failures += "$label: ${response.served.size} beacon(s) fired but ${response.recorded.size} reached the wire"
+        }
+        for (url in response.recorded) {
+            val match = PAIR_SUFFIX.find(url)
+            if (match == null) {
+                if (everyBeaconCarriesPair) {
+                    failures +=
+                        "$label: $url does not end with $LATENCY_KEY and $REQUEST_ID_KEY"
+                }
+                continue
+            }
+            val (latency, id) = match.destructured
+            pairsPerResponse[r] += latency to id
+            if (!everyBeaconCarriesPair) continue
+            val keys = url.substringAfter('?', "").substringBefore('#').split('&').map { it.substringBefore('=') }
+            for (key in listOf(LATENCY_KEY, REQUEST_ID_KEY)) {
+                val times = keys.count { it == key }
+                if (times != 1) failures += "$label: $key appears $times times in $url"
+            }
+            if (!LATENCY_VALUE.matches(latency)) {
+                failures +=
+                    "$label: latency \"$latency\" is not a decimal integer >= 0 in $url"
+            }
+            if (!REQUEST_ID_VALUE.matches(id)) failures += "$label: id \"$id\" is not a lowercase UUID v4 in $url"
+            val stripped = url.substring(0, match.range.first)
+            if (stripped !in response.served) {
+                failures += "$label: $url without the pair is $stripped, which the creative never served"
+            }
+        }
+    }
+    if (samePairWithinResponse) {
+        pairsPerResponse.forEachIndexed { r, pairs ->
+            if (pairs.toSet().size >
+                1
+            ) {
+                failures += "response ${r + 1}: its beacons carry different pairs ${pairs.toSet()}"
+            }
+        }
+    }
+    if (distinctIdAcrossResponses) {
+        val ids = pairsPerResponse.map { pairs -> pairs.map { it.second }.toSet() }
+        for (i in ids.indices) {
+            for (j in i + 1 until ids.size) {
+                if (ids[i].intersect(ids[j]).isNotEmpty()) {
+                    failures += "responses ${i + 1} and ${j + 1} carry the same request id ${ids[i].intersect(ids[j])}"
+                }
+            }
+        }
+    }
+    return failures
+}
