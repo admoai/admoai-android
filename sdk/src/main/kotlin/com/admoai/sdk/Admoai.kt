@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -108,6 +109,13 @@ class Admoai private constructor() {
      */
     @VisibleForTesting
     internal val slideViewLedger = ViewBeaconLedger()
+
+    /**
+     * The recent answers' first-party URLs, so a URL fired through [fireTracking] can carry its
+     * answer's timing pair (bounded, expiring, in memory only). Cleared with the view ledgers.
+     */
+    @VisibleForTesting
+    internal val decisionTimings = DecisionTimingRegistry()
 
     /**
      * Serializes a slide's view claim + dispatch with slide clicks, so a click on another thread
@@ -501,7 +509,14 @@ class Admoai private constructor() {
         }
         val currentApiService = apiService ?: throw AdMoaiConfigurationException("API service not initialized")
         return flow {
-            emitAll(currentApiService.requestAds(prepareFinalDecisionRequest(initialDecisionRequest)))
+            emitAll(
+                currentApiService.requestAds(prepareFinalDecisionRequest(initialDecisionRequest)).onEach { response ->
+                    // Only an answer that was measured (it decoded) is remembered (BR-2, BR-6).
+                    DecisionTimingStamp.timingOf(response)?.let { timing ->
+                        decisionTimings.remember(DecisionTimingStamp.firstPartyUrls(response), timing)
+                    }
+                }
+            )
         }.flowOn(Dispatchers.IO)
     }
 
@@ -514,17 +529,29 @@ class Admoai private constructor() {
         return currentApiService.getHttpRequestData(finalDecisionRequest)
     }
 
-    fun fireTracking(url: String) {
+    /**
+     * Fires a tracking URL. When [url] is exactly one first-party URL of one recent answer this SDK
+     * instance still remembers, the SDK adds that answer's timing values to it; otherwise it is
+     * fired as given.
+     */
+    fun fireTracking(url: String) = dispatchTracking(url, decisionTimings.timingFor(url))
+
+    /**
+     * Fires [url], first adding [timing] (when not null) after the URL is validated. Never logs the
+     * URL, with or without the values; [beaconObserver] sees the URL actually sent.
+     */
+    private fun dispatchTracking(url: String, timing: DecisionTiming?) {
         val currentApiService = apiService ?: return
         if (!isAbsoluteHttpUrl(url)) {
             // PII-safe: never log the opaque tracking URL / e= token, only a redacted reason.
             log("Tracking URL rejected: not an absolute http(s) URL", LogLevel.WARNING)
             return
         }
-        beaconObserver?.invoke(url)
+        val sent = timing?.appendedTo(url) ?: url
+        beaconObserver?.invoke(sent)
         sdkScope.launch {
             try {
-                currentApiService.fireTrackingUrl(url).collect {}
+                currentApiService.fireTrackingUrl(sent).collect {}
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -583,7 +610,7 @@ class Admoai private constructor() {
         if (sdkConfig?.apiVersion == null) {
             log("Firing Journey completion without apiVersion; it may not record.", LogLevel.WARNING)
         }
-        fireTracking(url)
+        dispatchTracking(url, trackingInfo.decisionTiming)
     }
 
     private fun isAbsoluteHttpUrl(url: String): Boolean = try {
@@ -601,7 +628,7 @@ class Admoai private constructor() {
      */
     fun fireImpression(trackingInfo: TrackingInfo, key: String = "default") {
         val url = trackingInfo.impressions?.find { it.key == key }?.url ?: return
-        fireTracking(url)
+        dispatchTracking(url, trackingInfo.decisionTiming)
         // Fan out only when the canonical beacon actually fired — a rejected canonical
         // URL must not leave third-party counts above ours.
         if (!isAbsoluteHttpUrl(url)) return
@@ -615,7 +642,7 @@ class Admoai private constructor() {
      */
     fun fireClick(trackingInfo: TrackingInfo, key: String = "default") {
         val url = trackingInfo.clicks?.find { it.key == key }?.url ?: return
-        fireTracking(url)
+        dispatchTracking(url, trackingInfo.decisionTiming)
         if (!isAbsoluteHttpUrl(url)) return
         fireThirdPartyTrackers(trackingInfo, ThirdPartyTrackerEvent.Click(key))
     }
@@ -641,7 +668,9 @@ class Admoai private constructor() {
      * the next render. Taps and clicks are never de-duplicated.
      */
     fun trackPointView(point: MatchedPoint) {
-        point.tracking?.views?.forEach { if (pinViewLedger.claim(it.url)) fireTracking(it.url) }
+        val timing = point.tracking?.decisionTiming
+        // The ledger keeps the original URL as its key; the values are added only when it dispatches.
+        point.tracking?.views?.forEach { if (pinViewLedger.claim(it.url)) dispatchTracking(it.url, timing) }
     }
 
     /**
@@ -652,7 +681,7 @@ class Admoai private constructor() {
      * apply — calling that one for a card opening charges the advertiser for someone who only
      * looked.
      */
-    fun trackPointTap(point: MatchedPoint) = fireAll(point.tracking?.taps)
+    fun trackPointTap(point: MatchedPoint) = fireAll(point.tracking?.taps, point.tracking?.decisionTiming)
 
     /**
      * Reports that the user **activated the pin's destination** (`click`). Billable at the
@@ -664,7 +693,7 @@ class Admoai private constructor() {
      *
      * Third-party trackers do not fan out per point, so this fires the point's beacons only.
      */
-    fun trackPointClick(point: MatchedPoint) = fireAll(point.tracking?.clicks)
+    fun trackPointClick(point: MatchedPoint) = fireAll(point.tracking?.clicks, point.tracking?.decisionTiming)
 
     /**
      * Reports that several pins became visible at once (`pin_view` each) — the bulk form of
@@ -700,8 +729,9 @@ class Admoai private constructor() {
      */
     fun trackSlideView(slide: Slide) {
         synchronized(slideDispatchLock) {
+            val timing = slide.tracking?.decisionTiming
             slide.tracking?.views?.filter { it.key == SLIDE_VIEW_KEY }
-                ?.forEach { if (slideViewLedger.claim(it.url)) fireTracking(it.url) }
+                ?.forEach { if (slideViewLedger.claim(it.url)) dispatchTracking(it.url, timing) }
         }
     }
 
@@ -732,7 +762,7 @@ class Admoai private constructor() {
             // slide (a "save offer" button); those are not this gesture and are never sent here.
             val clicks = slide.tracking?.clicks.orEmpty().filter { it.key == SLIDE_DEFAULT_CLICK_KEY }
             if (clicks.isEmpty()) return@synchronized
-            clicks.forEach { fireTracking(it.url) }
+            clicks.forEach { dispatchTracking(it.url, slide.tracking?.decisionTiming) }
             // One fan-out per tap, whatever number of `default` beacons the slide carries, and only
             // when one of them was actually valid (same rule as [fireClick]).
             if (clicks.none { isAbsoluteHttpUrl(it.url) }) return@synchronized
@@ -757,8 +787,8 @@ class Admoai private constructor() {
      */
     fun fireAssetTap(trackingInfo: TrackingInfo) = fireCustomEvent(trackingInfo, "asset_tap")
 
-    private fun fireAll(items: List<TrackingDetail>?) {
-        items?.forEach { fireTracking(it.url) }
+    private fun fireAll(items: List<TrackingDetail>?, timing: DecisionTiming?) {
+        items?.forEach { dispatchTracking(it.url, timing) }
     }
 
     private fun fireThirdPartyTrackers(trackingInfo: TrackingInfo, event: ThirdPartyTrackerEvent) {
@@ -769,12 +799,12 @@ class Admoai private constructor() {
 
     fun fireCustomEvent(trackingInfo: TrackingInfo, key: String) {
         val url = trackingInfo.custom?.find { it.key == key }?.url ?: return
-        fireTracking(url)
+        dispatchTracking(url, trackingInfo.decisionTiming)
     }
 
     fun fireVideoEvent(trackingInfo: TrackingInfo, key: String) {
         val url = trackingInfo.videoEvents?.find { it.key == key }?.url ?: return
-        fireTracking(url)
+        dispatchTracking(url, trackingInfo.decisionTiming)
     }
 
     internal fun log(message: String, level: LogLevel = LogLevel.INFO, throwable: Throwable? = null) {
@@ -857,6 +887,7 @@ class Admoai private constructor() {
                 instance!!.clearSessionId()
                 instance!!.pinViewLedger.clear()
                 instance!!.slideViewLedger.clear()
+                instance!!.decisionTimings.clear()
                 isSdkInitialized = true
             }
         }
@@ -877,6 +908,7 @@ class Admoai private constructor() {
                 instance?.leadFormScheduler = null
                 instance?.leadFormForeground = null
                 instance?.leadFormRegistry?.clear()
+                instance?.decisionTimings?.clear()
                 instance = null
                 isSdkInitialized = false
             }

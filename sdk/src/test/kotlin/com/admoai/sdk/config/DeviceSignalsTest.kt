@@ -464,7 +464,7 @@ class DeviceSignalsTest {
             "Claro"
         }, { DeviceCategory.PHONE }, IntArray(2))
         val api = mockk<AdMoaiApiService>()
-        every { api.requestAds(any()) } returns flowOf(mockk<DecisionResponse>())
+        every { api.requestAds(any()) } returns flowOf(mockk<DecisionResponse> { every { data } returns null })
         Admoai.getInstance().apiService = api
         Admoai.getInstance().setDeviceConfig(DeviceConfig.systemDefault(appContextMock()))
 

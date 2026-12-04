@@ -1,5 +1,7 @@
 package com.admoai.sdk.network
 
+import com.admoai.sdk.DecisionTiming
+import com.admoai.sdk.DecisionTimingStamp
 import com.admoai.sdk.SDK_VERSION
 import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.exception.AdMoaiException
@@ -9,6 +11,7 @@ import com.admoai.sdk.interactive.CredentialRedaction
 import com.admoai.sdk.interactive.LeadFormDeadlines
 import com.admoai.sdk.model.request.DecisionRequest
 import com.admoai.sdk.model.response.DecisionResponse
+import com.admoai.sdk.monotonicNanos as defaultMonotonicNanos
 import io.ktor.client.*
 import io.ktor.client.call.*
 import io.ktor.client.engine.HttpClientEngine
@@ -51,7 +54,9 @@ internal class AdMoaiApiServiceImpl(
         } catch (_: Throwable) {
             null
         }
-    }
+    },
+    /** The monotonic clock the decision request is timed on (BR-1), in nanoseconds. */
+    private val monotonicNanos: () -> Long = ::defaultMonotonicNanos
 ) : AdMoaiApiService,
     Closeable {
 
@@ -105,6 +110,14 @@ internal class AdMoaiApiServiceImpl(
 
     override fun requestAds(request: DecisionRequest): Flow<DecisionResponse> = flow {
         try {
+            // Encoded here, with the same `json`, so the work of building the body stays outside the
+            // timed window below. ContentNegotiation passes a String body through untouched, so the
+            // bytes on the wire and the Content-Type are the ones `setBody(request)` produced.
+            val bodyText = json.encodeToString(DecisionRequest.serializer(), request)
+            // The network time of this answer (BR-1): from handing the built request to the transport
+            // until `post` returns, which Ktor does only once the whole body is in memory, before
+            // anything reads or decodes it. Kept only when the body decodes below (BR-2).
+            val startNs = monotonicNanos()
             val httpResponse = httpClient.post("v1/decision") {
                 contentType(ContentType.Application.Json)
                 accept(ContentType.Application.Json)
@@ -115,8 +128,9 @@ internal class AdMoaiApiServiceImpl(
                 sdkConfig.apiVersion?.let { version ->
                     header("X-Decision-Version", version)
                 }
-                setBody(request)
+                setBody(bodyText)
             }
+            val endNs = monotonicNanos()
             warnIfDeprecated(httpResponse)
 
             // Gate on status BEFORE decoding. Ktor's `expectSuccess` defaults to false and no
@@ -131,6 +145,7 @@ internal class AdMoaiApiServiceImpl(
 
             val response: DecisionResponse = httpResponse.body()
             LeadFormDeadlines.stamp(response, httpResponse.headers[HttpHeaders.Date], elapsedRealtime = elapsedRealtime)
+            DecisionTimingStamp.stamp(response, DecisionTiming.measured(startNs, endNs))
 
             emit(response)
         } catch (e: CancellationException) {
