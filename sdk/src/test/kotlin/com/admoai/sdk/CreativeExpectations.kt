@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -175,17 +176,34 @@ internal fun resolveBeacon(beacon: JsonObject, creative: Creative): String? {
  * URL is, matched against the creative's own slide tracker URLs, or null when it is none of them.
  */
 internal fun describeBeacon(url: String, creative: Creative): String? {
+    val served = withoutTimingValues(url)
     creative.slides.forEachIndexed { index, slide ->
         slide.tracking?.views.orEmpty().firstOrNull {
-            it.url == url
+            withoutTimingValues(it.url) == served
         }?.let { return "{slide ${index + 1}, view ${it.key}}" }
         slide.tracking?.clicks.orEmpty().firstOrNull {
-            it.url == url
+            withoutTimingValues(it.url) == served
         }?.let { return "{slide ${index + 1}, click ${it.key}}" }
     }
-    creative.tracking.clicks.orEmpty().firstOrNull { it.url == url }?.let { return "{click ${it.key}}" }
-    creative.tracking.custom.orEmpty().firstOrNull { it.url == url }?.let { return "{custom ${it.key}}" }
+    creative.tracking.clicks.orEmpty().firstOrNull {
+        withoutTimingValues(it.url) == served
+    }?.let { return "{click ${it.key}}" }
+    creative.tracking.custom.orEmpty().firstOrNull {
+        withoutTimingValues(it.url) == served
+    }?.let { return "{custom ${it.key}}" }
     return null
+}
+
+/** Every tracker URL the creative itself serves (slides included), as served. */
+internal fun servedBeaconUrls(creative: Creative): List<String> = creative.slides.flatMap { slide ->
+    slide.tracking?.views.orEmpty().map { it.url } + slide.tracking?.clicks.orEmpty().map { it.url }
+} + creative.tracking.clicks.orEmpty().map { it.url } + creative.tracking.custom.orEmpty().map { it.url }
+
+/** Each dispatched URL is a served URL of [creative] plus exactly the pair, byte for byte. */
+internal fun checkDispatchedExactAppend(label: String, creative: Creative, dispatched: List<String>) {
+    val served = servedBeaconUrls(creative)
+    val bad = dispatched.filter { url -> served.none { isServedPlusPair(url, it) } }
+    if (bad.isNotEmpty()) expectationFailure("$label: beacons that are not a served URL plus exactly its pair: $bad")
 }
 
 internal fun describeExpected(beacon: JsonObject): String {
@@ -281,3 +299,112 @@ internal fun parseSlideStep(id: String, step: JsonObject): SlideStep {
 
 private fun fireClickRefused(id: String, step: JsonObject): Nothing =
     expectationFailure("$id: slideTracking step $step: fireClick must be null or a click key string")
+
+/**
+ * What the app fired for one decision response, for `latencyPair`: [served] is every first-party
+ * beacon URL the creative served for the beacons the scenario fires, and [recorded] is the
+ * `/v1/tracking` URLs the SDK put on the wire for that response.
+ */
+internal data class LatencyResponse(val served: List<String>, val recorded: List<String>)
+
+/**
+ * Every `latencyPair.expect` value that is present must be a JSON boolean (`true` or `false`);
+ * a string such as `"true"` is refused, so a claim is never silently skipped.
+ */
+internal fun requireBooleanExpectations(id: String, expect: JsonObject) {
+    for ((key, value) in expect) {
+        val ok = value is JsonPrimitive && !value.isString && value.booleanOrNull != null
+        if (!ok) expectationFailure("$id: latencyPair.expect.$key must be a boolean (true or false), got $value")
+    }
+}
+
+private val LATENCY_KEY = "sdk_decision_latency_ms"
+private val REQUEST_ID_KEY = "sdk_decision_request_id"
+
+/**
+ * `latencyPair` (schemaVersion 9). Pure: returns one message per failed claim, empty when all hold.
+ * `everyBeaconCarriesPair`: each recorded URL ends its query with the two keys, each exactly once, a decimal
+ * integer latency and a lowercase UUID v4, and is a served URL plus exactly that pair, byte for byte (see [expectedSend]).
+ * `samePairWithinResponse`: one (latency, id) per response. `distinctIdAcrossResponses`: the ids of
+ * different responses differ.
+ */
+internal fun checkLatencyPair(
+    responses: List<LatencyResponse>,
+    everyBeaconCarriesPair: Boolean,
+    samePairWithinResponse: Boolean,
+    distinctIdAcrossResponses: Boolean
+): List<String> {
+    val failures = mutableListOf<String>()
+    val pairsPerResponse = responses.map { mutableListOf<Pair<String, String>>() }
+    responses.forEachIndexed { r, response ->
+        val label = "response ${r + 1}"
+        if (response.recorded.size != response.served.size) {
+            failures += "$label: ${response.served.size} beacon(s) fired but ${response.recorded.size} reached the wire"
+        }
+        // As a multiset, whatever the value of everyBeaconCarriesPair: [impression, click] is not [imp, imp].
+        val pair = response.recorded.firstNotNullOfOrNull(::pairOf)
+        val wanted = if (everyBeaconCarriesPair && pair != null) {
+            response.served.map { expectedSend(it, pair.first, pair.second) }
+        } else {
+            response.served
+        }
+        val unmatched = wanted.toMutableList()
+        val extra = mutableListOf<String>()
+        for (url in response.recorded) {
+            val hit = unmatched.indexOfFirst {
+                it == url || (!everyBeaconCarriesPair && isServedPlusPair(url, it))
+            }
+            if (hit >= 0) unmatched.removeAt(hit) else extra += url
+        }
+        if (extra.isNotEmpty() || unmatched.isNotEmpty()) {
+            failures += "$label: the beacons on the wire are ${response.recorded}, " +
+                "not the $wanted the creative served plus its pair (not the exact append)"
+        }
+        for (url in response.recorded) {
+            val match = pairOf(url)
+            if (match == null) {
+                if (everyBeaconCarriesPair) {
+                    failures +=
+                        "$label: $url does not end with $LATENCY_KEY and $REQUEST_ID_KEY"
+                }
+                continue
+            }
+            val (latency, id) = match
+            pairsPerResponse[r] += latency to id
+            if (!everyBeaconCarriesPair) continue
+            val keys = url.substringAfter('?', "").substringBefore('#').split('&').map { it.substringBefore('=') }
+            for (key in listOf(LATENCY_KEY, REQUEST_ID_KEY)) {
+                val times = keys.count { it == key }
+                if (times != 1) failures += "$label: $key appears $times times in $url"
+            }
+            if (!LATENCY_VALUE.matches(latency)) {
+                failures +=
+                    "$label: latency \"$latency\" is not a decimal integer >= 0 in $url"
+            }
+            if (!REQUEST_ID_VALUE.matches(id)) failures += "$label: id \"$id\" is not a lowercase UUID v4 in $url"
+            if (response.served.none { isServedPlusPair(url, it) }) {
+                failures += "$label: $url is not any served URL plus exactly the pair, which the creative never served"
+            }
+        }
+    }
+    if (samePairWithinResponse) {
+        pairsPerResponse.forEachIndexed { r, pairs ->
+            if (pairs.toSet().size >
+                1
+            ) {
+                failures += "response ${r + 1}: its beacons carry different pairs ${pairs.toSet()}"
+            }
+        }
+    }
+    if (distinctIdAcrossResponses) {
+        val ids = pairsPerResponse.map { pairs -> pairs.map { it.second }.toSet() }
+        for (i in ids.indices) {
+            for (j in i + 1 until ids.size) {
+                if (ids[i].intersect(ids[j]).isNotEmpty()) {
+                    failures += "responses ${i + 1} and ${j + 1} carry the same request id ${ids[i].intersect(ids[j])}"
+                }
+            }
+        }
+    }
+    return failures
+}

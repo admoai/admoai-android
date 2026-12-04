@@ -27,6 +27,13 @@ sealed class InteractiveExperience {
         @Volatile
         internal var deadlineElapsedRealtimeMillis: Long? = null
 
+        /**
+         * The timing pair of the decision answer that carried this form; the form's events carry it.
+         * Not part of equality, hash or text.
+         */
+        @Volatile
+        internal var decisionTiming: com.admoai.sdk.DecisionTiming? = null
+
         override fun equals(other: Any?): Boolean = other is LeadGeneration &&
             formId == other.formId &&
             formInstanceId == other.formInstanceId &&

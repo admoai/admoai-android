@@ -3,7 +3,9 @@ package com.admoai.sdk.interactive
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import com.admoai.sdk.DecisionTiming
 import com.admoai.sdk.model.response.InteractiveExperience
+import com.admoai.sdk.monotonicNanos as defaultMonotonicNanos
 import java.net.URLEncoder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -135,7 +137,9 @@ class LeadFormController internal constructor(
     /** Whether the caller is on the main thread (a WebView created elsewhere throws by design). */
     private val isMainThread: () -> Boolean = ::onMainThread,
     /** Whether the app is in the foreground: the form's deadlines count only foreground time. */
-    private val foreground: LeadFormForeground = AlwaysForeground
+    private val foreground: LeadFormForeground = AlwaysForeground,
+    /** The monotonic clock the form's page load is timed on (BR-5b), in nanoseconds. */
+    private val monotonicNanos: () -> Long = ::defaultMonotonicNanos
 ) {
     // Released on dispose, so a controller the app keeps never keeps the host or the factory's context.
     private var host: LeadFormHost? = host
@@ -145,6 +149,12 @@ class LeadFormController internal constructor(
     private val mutableState = MutableStateFlow<LeadFormState>(LeadFormState.Idle)
     private var transport: BridgeTransport? = null
     private var surfaceUnavailable = false
+
+    /** When the latest load of the page started, until the page answers `prepared` (BR-5b). */
+    private var formLoadStartNanos: Long? = null
+
+    /** How long the latest load took, once the page answered `prepared`; null until then. */
+    private var formLoadMs: Long? = null
 
     /** The form ended and its surface was destroyed: no new one is ever created for it. */
     private var transportReleased = false
@@ -518,7 +528,11 @@ class LeadFormController internal constructor(
     private fun load(t: BridgeTransport) {
         arm(contract.bridgeReadyTimeoutMs, setOf("bridge_ready"))
         try {
-            t.load(launchUrlWithIdentity())
+            // Every load restarts the form load time: a value measured before belongs to the old load.
+            val launchUrl = launchUrlWithIdentity()
+            formLoadMs = null
+            formLoadStartNanos = monotonicNanos()
+            t.load(launchUrl)
         } catch (e: Throwable) {
             surfaceFailed(e)
         }
@@ -769,6 +783,10 @@ class LeadFormController internal constructor(
             reloadOnRetry = false
             pendingOpen = openRequested
             activateSent = false
+            // The SDK did not start this load, so it cannot know when it began: never report a duration
+            // from an earlier page load.
+            formLoadMs = null
+            formLoadStartNanos = null
             mutableState.value = LeadFormState.Preparing
             // A collector may dispose (or otherwise move) the controller inline on `Preparing`.
             if (mutableState.value != LeadFormState.Preparing) return
@@ -796,6 +814,10 @@ class LeadFormController internal constructor(
         val recovering = s is LeadFormState.Failed && s.retryable && !activateSent && !reloadOnRetry
         if (s != LeadFormState.Preparing && !recovering) return
         disarm()
+        formLoadStartNanos?.let { start ->
+            formLoadMs = DecisionTiming.wholeMilliseconds(start, monotonicNanos())
+            formLoadStartNanos = null
+        }
         val tapQueued = pendingOpen || (recovering && openRequested)
         pendingOpen = false
         mutableState.value = LeadFormState.Prepared
@@ -917,7 +939,16 @@ class LeadFormController internal constructor(
             return
         }
         if (!fired.add(name)) return
-        fireTracking(url)
+        fireEvent(url)
+    }
+
+    /**
+     * Fires a form event with the timing values of the answer that carried the form and the form's
+     * own load time, added once here: `fireTracking` retries this exact string, so every attempt
+     * sends the same address. A form without a pair fires the URL as given.
+     */
+    private fun fireEvent(url: String) {
+        fireTracking(descriptor.decisionTiming?.appendedTo(url, formLoadMs) ?: url)
     }
 
     private fun onPrefillApplied() {
@@ -987,7 +1018,7 @@ class LeadFormController internal constructor(
             websiteLinkHanded = true
             if (websiteClickPending) {
                 websiteClickPending = false
-                events[WEBSITE_CTA_CLICK]?.let { if (fired.add(WEBSITE_CTA_CLICK)) fireTracking(it) }
+                events[WEBSITE_CTA_CLICK]?.let { if (fired.add(WEBSITE_CTA_CLICK)) fireEvent(it) }
             }
         }
         target.onOpenExternalLink(this, purpose, url)

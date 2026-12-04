@@ -1,7 +1,9 @@
 package com.admoai.sdk.model.response
 
+import com.admoai.sdk.DecisionTiming
 import com.admoai.sdk.serialization.MatchedPointListSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 
 /**
@@ -16,7 +18,11 @@ data class MatchedPointTracking(
     val views: List<TrackingDetail>? = null,
     val taps: List<TrackingDetail>? = null,
     val clicks: List<TrackingDetail>? = null
-)
+) {
+    /** See [TrackingInfo.decisionTiming]. Set when the point is read from its creative; dropped by [copy]. */
+    @Transient
+    internal var decisionTiming: DecisionTiming? = null
+}
 
 /**
  * One Advertiser Location a Sponsored Pin creative is promoting.
@@ -67,7 +73,8 @@ private val matchedPointJson = Json { ignoreUnknownKeys = true }
 val Creative.matchedPoints: List<MatchedPoint>
     get() {
         val entry = contents.firstOrNull { it.key == MATCHED_POINTS_CONTENT_KEY } ?: return emptyList()
+        val timing = decisionTiming ?: tracking.decisionTiming
         return runCatching {
             matchedPointJson.decodeFromJsonElement(MatchedPointListSerializer, entry.value)
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).onEach { it.tracking?.decisionTiming = timing }
     }
