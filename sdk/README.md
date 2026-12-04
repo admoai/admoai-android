@@ -1117,7 +1117,7 @@ sdk.fireCustomEvent(trackingInfo, key = "companionOpened")
 // Journey completion — custom_event campaigns only, see Journey Ads
 sdk.fireCompletion(trackingInfo, key = "journey_complete")
 
-// Any URL the engine handed you, fired verbatim
+// Any URL the engine handed you, fired as returned, plus the SDK's own timing values
 sdk.fireTracking(url)
 ```
 
@@ -1127,7 +1127,8 @@ Each tracking type supports multiple keys. Use `"default"` for standard events, 
 campaign configuration. A key that is not present in the list is a no-op with a warning, never a crash.
 
 Tracking URLs are **opaque**: identity is carried inside an encrypted token. Fire them exactly as received —
-never parse, rebuild, or append to them.
+never parse, rebuild, or append to them. The SDK adds optional timing values of its own to Admoai tracking events;
+you do not need to do anything.
 
 ### Third-party Event Trackers (automatic)
 
