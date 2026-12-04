@@ -190,6 +190,14 @@ class DecisionTimingTest {
     }
 
     @Test
+    fun `a question mark inside the query is not the query delimiter`() {
+        assertEquals("https://h/v1/tracking?e=abc?&$added", timing.appendedTo("https://h/v1/tracking?e=abc?"))
+        assertEquals("https://h/v1/tracking?e=a?b&$added", timing.appendedTo("https://h/v1/tracking?e=a?b"))
+        assertEquals("https://h/v1/tracking??&$added", timing.appendedTo("https://h/v1/tracking??"))
+        assertEquals("https://h/x?$added#f", timing.appendedTo("https://h/x?#f"))
+    }
+
+    @Test
     fun `the appender keeps the original characters byte identical`() {
         val original = "https://t.example/v1/tracking?e=ab%2Fcd%3D%3D.x_y-z~%7E%41&k=%20"
         val out = timing.appendedTo(original)
@@ -269,6 +277,31 @@ class DecisionTimingTest {
         // the same answer remembering a URL again is not a second answer
         r.remember(listOf("b"), timing)
         assertEquals(timing, r.timingFor("b"))
+    }
+
+    @Test
+    fun `each answer's association expires on its own`() {
+        val r = registry()
+        val other = DecisionTiming(5, "99999999-2222-4333-8444-555555555555")
+        r.remember(listOf("a"), timing)
+        nanos = 20 * minute
+        r.remember(listOf("a"), other)
+        nanos = 25 * minute
+        assertNull("two live answers", r.timingFor("a"))
+        nanos = 31 * minute
+        assertEquals("the first expired, the second is alone", other, r.timingFor("a"))
+        nanos = 51 * minute
+        assertNull("both expired", r.timingFor("a"))
+    }
+
+    @Test
+    fun `remembering the same pair again refreshes its time`() {
+        val r = registry()
+        r.remember(listOf("a"), timing)
+        nanos = 20 * minute
+        r.remember(listOf("a"), timing)
+        nanos = 45 * minute
+        assertEquals(timing, r.timingFor("a"))
     }
 
     @Test
@@ -550,6 +583,25 @@ class DecisionTimingTest {
         activate(c)
         formTransport.say(LeadFormFixtures.eventMessage("form_open"))
         assertTrue(formFired.single().endsWith("&sdk_form_load_latency_ms=40"))
+    }
+
+    @Test
+    fun `a page that reloads itself before activation reports no form load time`() {
+        val c = form()
+        formNanos = 0
+        c.prepare()
+        formTransport.page("bridge-ready")
+        formNanos += 250_000_000L
+        formTransport.page("prepared")
+        // The page reloaded by itself: the SDK cannot know when that load began.
+        formNanos += 10 * minute
+        formTransport.page("bridge-ready")
+        formNanos += 40_000_000L
+        formTransport.page("prepared")
+        activate(c)
+        formTransport.say(LeadFormFixtures.eventMessage("form_open"))
+        val given = LeadFormFixtures.eventUrl("form_open")
+        assertEquals(listOf("$given&$added"), formFired)
     }
 
     @Test

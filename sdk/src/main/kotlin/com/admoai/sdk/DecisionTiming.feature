@@ -31,6 +31,12 @@ Feature: Each decision request is timed and its first-party beacons say how long
     And the original characters of the URL, the opaque token included, are unchanged
 
   # BR-4
+  Scenario: a question mark inside the query is not the query delimiter
+    Given a tracking URL whose query ends with a question mark
+    When the SDK appends the pair
+    Then the pair follows the original characters after an ampersand
+
+  # BR-4
   Scenario: a beacon that already holds a timing value is sent unchanged
     Given a tracking URL that already names sdk_decision_latency_ms, sdk_decision_request_id or sdk_form_load_latency_ms
     When the SDK fires it
@@ -47,6 +53,12 @@ Feature: Each decision request is timed and its first-party beacons say how long
     Given a lead form from an answer that was timed, and a page that took 250 ms to prepare
     When the form reports an event
     Then the event carries the pair of the answer and sdk_form_load_latency_ms of 250
+
+  # BR-5
+  Scenario: a page that reloads itself before activation reports no form load time
+    Given a lead form whose page was prepared and then reloaded by itself before activation
+    When the form reports an event
+    Then the event carries the pair and no form load time, never a duration from the earlier load
 
   # BR-5
   Scenario: a form that never reached prepared sends the pair only
@@ -77,6 +89,12 @@ Feature: Each decision request is timed and its first-party beacons say how long
     Given two answers that serve the same URL
     When the app fires it through fireTracking
     Then it is sent as it is
+
+  # BR-6
+  Scenario: each answer's association expires on its own
+    Given a URL served by an answer at minute 0 and by another at minute 20
+    When the app fires it at minute 25, at minute 31 and at minute 51
+    Then it is sent as it is at minutes 25 and 51, and carries the second answer's pair at minute 31
 
   # BR-6
   Scenario: the memory of answers is bounded and expires

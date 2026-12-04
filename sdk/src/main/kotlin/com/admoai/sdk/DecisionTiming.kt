@@ -38,9 +38,10 @@ internal data class DecisionTiming(val latencyMs: Long, val requestId: String) {
                 append('&').append(FORM_LOAD_PARAMETER).append('=').append(maxOf(formLoadMs, 0L))
             }
         }
+        // The query starts at the first `?`; a later `?` is just a character inside it.
         val separator = when {
             queryStart < 0 -> "?"
-            beforeFragment.endsWith("?") || beforeFragment.endsWith("&") -> ""
+            queryStart == beforeFragment.length - 1 || beforeFragment.endsWith("&") -> ""
             else -> "&"
         }
         return beforeFragment + separator + added + fragment
@@ -99,7 +100,7 @@ internal fun monotonicNanos(): Long = try {
  * `Admoai.fireTracking(url)` can carry the pair of the one answer it came from.
  *
  * Bounded ([capacity] URLs, the oldest inserted evicted) and expiring ([maxAgeNanos] from being
- * remembered), never written to disk. A URL that two remembered answers share, or that no
+ * remembered, each answer's association on its own), never written to disk. A URL that two remembered answers share, or that no
  * remembered answer holds, has no pair: it is fired unchanged. Thread-safe.
  */
 internal class DecisionTimingRegistry(
@@ -107,10 +108,13 @@ internal class DecisionTimingRegistry(
     private val maxAgeNanos: Long = DEFAULT_MAX_AGE_NANOS,
     private val nowNanos: () -> Long = ::monotonicNanos
 ) {
-    private class Entry(val timing: DecisionTiming?, val rememberedNanos: Long)
+    /** One answer's pair for a URL, with the time that association alone was remembered. */
+    private class Association(val timing: DecisionTiming, var rememberedNanos: Long)
 
     private val capacity = maxOf(capacity, 1)
-    private val entries = LinkedHashMap<String, Entry>()
+
+    // Per URL: the newest two distinct live associations, oldest first. Two are enough to say "more than one".
+    private val entries = LinkedHashMap<String, MutableList<Association>>()
 
     /** Remembers every URL of one answer with that answer's pair. */
     fun remember(urls: Collection<String>, timing: DecisionTiming) {
@@ -118,16 +122,15 @@ internal class DecisionTimingRegistry(
         synchronized(this) {
             val at = nowNanos()
             for (url in urls.toSet()) {
-                val existing = entries[url]
-                if (existing != null && !isExpired(existing.rememberedNanos, at)) {
-                    if (existing.timing == timing) continue
-                    // Two live answers share this URL: it belongs to neither.
-                    entries.remove(url)
-                    entries[url] = Entry(null, at)
-                    continue
+                val list = entries[url] ?: mutableListOf<Association>().also { entries[url] = it }
+                list.removeAll { isExpired(it.rememberedNanos, at) }
+                val same = list.firstOrNull { it.timing == timing }
+                if (same != null) {
+                    same.rememberedNanos = at
+                } else {
+                    list.add(Association(timing, at))
+                    while (list.size > MAX_ASSOCIATIONS) list.removeAt(0)
                 }
-                entries.remove(url)
-                entries[url] = Entry(timing, at)
             }
             while (entries.size > capacity) {
                 val oldest = entries.keys.iterator()
@@ -139,12 +142,13 @@ internal class DecisionTimingRegistry(
 
     /** The pair of the one live answer that holds exactly [url], or null. */
     fun timingFor(url: String): DecisionTiming? = synchronized(this) {
-        val found = entries[url] ?: return null
-        if (isExpired(found.rememberedNanos, nowNanos())) {
+        val list = entries[url] ?: return null
+        list.removeAll { isExpired(it.rememberedNanos, nowNanos()) }
+        if (list.isEmpty()) {
             entries.remove(url)
             return null
         }
-        found.timing
+        list.singleOrNull()?.timing
     }
 
     /** How many URLs are remembered, expired ones included until they are next looked up. */
@@ -157,6 +161,7 @@ internal class DecisionTimingRegistry(
 
     companion object {
         const val DEFAULT_CAPACITY = 1000
+        private const val MAX_ASSOCIATIONS = 2
         const val DEFAULT_MAX_AGE_NANOS = 30L * 60L * 1_000_000_000L
     }
 }

@@ -783,6 +783,10 @@ class LeadFormController internal constructor(
             reloadOnRetry = false
             pendingOpen = openRequested
             activateSent = false
+            // The SDK did not start this load, so it cannot know when it began: never report a duration
+            // from an earlier page load.
+            formLoadMs = null
+            formLoadStartNanos = null
             mutableState.value = LeadFormState.Preparing
             // A collector may dispose (or otherwise move) the controller inline on `Preparing`.
             if (mutableState.value != LeadFormState.Preparing) return
