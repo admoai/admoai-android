@@ -1,5 +1,7 @@
 package com.admoai.sdk
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,5 +95,48 @@ class LatencyPairCheckTest {
     @Test
     fun `a beacon that never reached the wire is named`() {
         assertTrue(check(response(withPair(served, "5", idA))).any { it.contains("reached the wire") })
+    }
+
+    @Test
+    fun `a served url ending in an ampersand compares equal to the beacon sent for it`() {
+        val trailing = "https://t/v1/tracking?e=abc&"
+        val recorded = withPair(trailing, "7", idA)
+        assertEquals("https://t/v1/tracking?e=abc", withoutTimingValues(recorded))
+        assertEquals(withoutTimingValues(trailing), withoutTimingValues(recorded))
+        assertEquals(emptyList<String>(), check(LatencyResponse(listOf(trailing), listOf(recorded))))
+    }
+
+    @Test
+    fun `beacons are counted as a multiset of what was served`() {
+        val click = "https://e.example/v1/tracking?e=TOKEN&t=click"
+        val r = LatencyResponse(
+            listOf(served, click),
+            listOf(withPair(served, "5", idA), withPair(served, "5", idA))
+        )
+        for (everyBeaconCarriesPair in listOf(true, false)) {
+            val failures = checkLatencyPair(listOf(r), everyBeaconCarriesPair, true, true)
+            assertTrue(
+                "everyBeaconCarriesPair=$everyBeaconCarriesPair: $failures",
+                failures.any {
+                    it.contains("not the")
+                }
+            )
+        }
+    }
+
+    @Test
+    fun `every present expect value must be a boolean`() {
+        fun expectJson(json: String) = Json.parseToJsonElement(json).jsonObject
+        requireBooleanExpectations(
+            "s",
+            expectJson("""{"everyBeaconCarriesPair":true,"samePairWithinResponse":false}""")
+        )
+        requireBooleanExpectations("s", expectJson("{}"))
+        for (bad in listOf("\"true\"", "1", "null", "[]")) {
+            val error = runCatching {
+                requireBooleanExpectations("s", expectJson("""{"everyBeaconCarriesPair":$bad}"""))
+            }.exceptionOrNull()
+            assertTrue("value $bad refused", error is AssertionError && error.message!!.contains("must be a boolean"))
+        }
     }
 }

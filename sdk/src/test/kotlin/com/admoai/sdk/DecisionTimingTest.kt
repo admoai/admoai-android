@@ -97,8 +97,7 @@ class DecisionTimingTest {
             SDKConfig(
                 baseUrl = "http://127.0.0.1:${server.port}/",
                 apiVersion = "2025-11-01",
-                enableLogging = false,
-                networkClientEngine = CIO.create()
+                enableLogging = false
             )
         )
         val sdk = Admoai.getInstance()
@@ -315,6 +314,21 @@ class DecisionTimingTest {
         nanos = 30 * minute + 1
         assertNull("just over 30 minutes is gone", r.timingFor("a"))
         assertEquals(0, r.size)
+    }
+
+    @Test
+    fun `a lookup reads the clock once and judges every association at that instant`() {
+        var reads = 0
+        val ticking = DecisionTimingRegistry(1000, 25L) { 10L * ++reads }
+        val other = DecisionTiming(5, "99999999-2222-4333-8444-555555555555")
+        ticking.remember(listOf("a"), timing) // read 1: timing at 10
+        ticking.remember(listOf("a"), other) // read 2: other at 20
+        ticking.remember(listOf("a"), timing) // read 3: timing refreshed to 30
+        val before = reads
+        // One read (40): ages are 10 and 20, both live, so the URL is shared. A second read (50)
+        // would age `other` to 30 and wrongly leave `timing` alone.
+        assertNull(ticking.timingFor("a"))
+        assertEquals("one clock read per lookup", before + 1, reads)
     }
 
     @Test
@@ -747,7 +761,7 @@ class DecisionTimingTest {
         val now = server.takeRequest(3, TimeUnit.SECONDS)!!
 
         // What `setBody(request)` through ContentNegotiation sent before the timing was added.
-        val before = HttpClient(CIO.create()) {
+        val before = HttpClient(CIO) {
             install(ContentNegotiation) {
                 json(
                     Json {

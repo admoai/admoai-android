@@ -143,7 +143,8 @@ internal class DecisionTimingRegistry(
     /** The pair of the one live answer that holds exactly [url], or null. */
     fun timingFor(url: String): DecisionTiming? = synchronized(this) {
         val list = entries[url] ?: return null
-        list.removeAll { isExpired(it.rememberedNanos, nowNanos()) }
+        val at = nowNanos() // one reading per lookup: every association is judged at the same instant
+        list.removeAll { isExpired(it.rememberedNanos, at) }
         if (list.isEmpty()) {
             entries.remove(url)
             return null

@@ -241,10 +241,14 @@ class FixtureScenariosTest(
         }
         delay(250)
 
-        assertEquals("$id: first-party beacons, in dispatch order", firstParty, dispatched.map(::withoutTimingValues))
+        assertEquals(
+            "$id: first-party beacons, in dispatch order",
+            firstParty.map(::withoutTimingValues),
+            dispatched.map(::withoutTimingValues)
+        )
         assertEquals(
             "$id: first-party beacons sent",
-            firstParty.sorted(),
+            firstParty.map(::withoutTimingValues).sorted(),
             firstPartyArrived.map(::withoutTimingValues).sorted()
         )
         assertEquals("$id: third-party beacons", thirdParty.sorted(), thirdPartyArrived.toList().sorted())

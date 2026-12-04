@@ -36,6 +36,7 @@ import com.admoai.sdk.model.response.hasContents
 import com.admoai.sdk.model.response.matchedPoints
 import com.admoai.sdk.model.response.slides
 import com.admoai.sdk.parseSlideStep
+import com.admoai.sdk.requireBooleanExpectations
 import com.admoai.sdk.utils.getSkipOffset
 import com.admoai.sdk.utils.getVastTagUrl
 import com.admoai.sdk.utils.getVastXmlBase64
@@ -680,22 +681,24 @@ private fun runPinTracking(
                 pins.subList(from, to)
             }
             sdk.trackPointViews(slice)
-            slice.forEach { p -> p.tracking?.views.orEmpty().forEach { expectedViews += it.url } }
+            slice.forEach { p -> p.tracking?.views.orEmpty().forEach { expectedViews += withoutTimingValues(it.url) } }
         }
         step.int("view")?.let { i ->
             val p = pick(i)
             sdk.trackPointView(p)
-            p.tracking?.views.orEmpty().forEach { expectedViews += it.url }
+            p.tracking?.views.orEmpty().forEach { expectedViews += withoutTimingValues(it.url) }
         }
         step.int("tap")?.let { i ->
             val p = pick(i)
             sdk.trackPointTap(p)
-            p.tracking?.taps.orEmpty().forEach { expectedInteractions.merge(it.url, 1, Int::plus) }
+            p.tracking?.taps.orEmpty().forEach { expectedInteractions.merge(withoutTimingValues(it.url), 1, Int::plus) }
         }
         step.int("click")?.let { i ->
             val p = pick(i)
             sdk.trackPointClick(p)
-            p.tracking?.clicks.orEmpty().forEach { expectedInteractions.merge(it.url, 1, Int::plus) }
+            p.tracking?.clicks.orEmpty().forEach {
+                expectedInteractions.merge(withoutTimingValues(it.url), 1, Int::plus)
+            }
         }
     }
 
@@ -709,7 +712,9 @@ private fun runPinTracking(
     val e = pinTracking["expect"]!!.jsonObject
 
     if (e.bool("viewsOncePerResponse") == true) {
-        val everyViewUrl = responses.flatten().flatMap { p -> p.tracking?.views.orEmpty().map { it.url } }.toSet()
+        val everyViewUrl = responses.flatten().flatMap { p ->
+            p.tracking?.views.orEmpty().map { withoutTimingValues(it.url) }
+        }.toSet()
         for (url in expectedViews) {
             expect(counts[url] == 1, "a shown pin's view beacon is sent exactly once (got ${counts[url] ?: 0})")
         }
@@ -838,6 +843,7 @@ private fun runLatencyPair(id: String, latencyPair: JsonObject, fetch: () -> Cre
     val sdk = Admoai.getInstance()
     val e = latencyPair["expect"]!!.jsonObject
     refuseUnknownKeys("$id latencyPair.expect", e.keys, EXECUTED_LATENCY_PAIR_EXPECT_KEYS)
+    requireBooleanExpectations(id, e)
     val fire = latencyPair["fire"]!!.jsonArray.map { (it as JsonPrimitive).content }
     refuseUnknownKeys("$id latencyPair.fire", fire.toSet(), EXECUTED_LATENCY_PAIR_FIRE)
     val responses = latencyPair.int("responses")!!

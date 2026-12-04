@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -175,16 +176,21 @@ internal fun resolveBeacon(beacon: JsonObject, creative: Creative): String? {
  * URL is, matched against the creative's own slide tracker URLs, or null when it is none of them.
  */
 internal fun describeBeacon(url: String, creative: Creative): String? {
+    val served = withoutTimingValues(url)
     creative.slides.forEachIndexed { index, slide ->
         slide.tracking?.views.orEmpty().firstOrNull {
-            it.url == url
+            withoutTimingValues(it.url) == served
         }?.let { return "{slide ${index + 1}, view ${it.key}}" }
         slide.tracking?.clicks.orEmpty().firstOrNull {
-            it.url == url
+            withoutTimingValues(it.url) == served
         }?.let { return "{slide ${index + 1}, click ${it.key}}" }
     }
-    creative.tracking.clicks.orEmpty().firstOrNull { it.url == url }?.let { return "{click ${it.key}}" }
-    creative.tracking.custom.orEmpty().firstOrNull { it.url == url }?.let { return "{custom ${it.key}}" }
+    creative.tracking.clicks.orEmpty().firstOrNull {
+        withoutTimingValues(it.url) == served
+    }?.let { return "{click ${it.key}}" }
+    creative.tracking.custom.orEmpty().firstOrNull {
+        withoutTimingValues(it.url) == served
+    }?.let { return "{custom ${it.key}}" }
     return null
 }
 
@@ -289,6 +295,17 @@ private fun fireClickRefused(id: String, step: JsonObject): Nothing =
  */
 internal data class LatencyResponse(val served: List<String>, val recorded: List<String>)
 
+/**
+ * Every `latencyPair.expect` value that is present must be a JSON boolean (`true` or `false`);
+ * a string such as `"true"` is refused, so a claim is never silently skipped.
+ */
+internal fun requireBooleanExpectations(id: String, expect: JsonObject) {
+    for ((key, value) in expect) {
+        val ok = value is JsonPrimitive && !value.isString && value.booleanOrNull != null
+        if (!ok) expectationFailure("$id: latencyPair.expect.$key must be a boolean (true or false), got $value")
+    }
+}
+
 private val LATENCY_KEY = "sdk_decision_latency_ms"
 private val REQUEST_ID_KEY = "sdk_decision_request_id"
 private val LATENCY_VALUE = Regex("^(0|[1-9][0-9]*)$")
@@ -312,8 +329,15 @@ internal fun checkLatencyPair(
     val pairsPerResponse = responses.map { mutableListOf<Pair<String, String>>() }
     responses.forEachIndexed { r, response ->
         val label = "response ${r + 1}"
+        val servedStripped = response.served.map(::withoutTimingValues)
         if (response.recorded.size != response.served.size) {
             failures += "$label: ${response.served.size} beacon(s) fired but ${response.recorded.size} reached the wire"
+        }
+        // As a multiset, whatever the value of everyBeaconCarriesPair: [impression, click] is not [imp, imp].
+        val recordedStripped = response.recorded.map(::withoutTimingValues)
+        if (recordedStripped.sorted() != servedStripped.sorted()) {
+            failures += "$label: the beacons on the wire without their pair are $recordedStripped, " +
+                "not the $servedStripped the creative served"
         }
         for (url in response.recorded) {
             val match = PAIR_SUFFIX.find(url)
@@ -337,8 +361,8 @@ internal fun checkLatencyPair(
                     "$label: latency \"$latency\" is not a decimal integer >= 0 in $url"
             }
             if (!REQUEST_ID_VALUE.matches(id)) failures += "$label: id \"$id\" is not a lowercase UUID v4 in $url"
-            val stripped = url.substring(0, match.range.first)
-            if (stripped !in response.served) {
+            val stripped = withoutTimingValues(url.substring(0, match.range.first))
+            if (stripped !in servedStripped) {
                 failures += "$label: $url without the pair is $stripped, which the creative never served"
             }
         }
