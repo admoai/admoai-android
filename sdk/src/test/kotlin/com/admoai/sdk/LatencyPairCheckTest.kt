@@ -186,4 +186,14 @@ class LatencyPairCheckTest {
         assertTrue(!isServedPlusPair("$held&$pair", held))
         assertTrue(!isServedPlusPair(withPair(held, "5", idA), held))
     }
+
+    @Test
+    fun `an appended pair with a value the SDK never sends is refused`() {
+        val plain = "https://t/v1/tracking?e=abc"
+        assertTrue(isServedPlusPair("$plain&$pair", plain))
+        assertTrue(!isServedPlusPair("$plain&sdk_decision_latency_ms=-1&sdk_decision_request_id=$idA", plain))
+        assertTrue(!isServedPlusPair("$plain&sdk_decision_latency_ms=5&sdk_decision_request_id=invalid", plain))
+        val upper = idA.uppercase()
+        assertTrue(!isServedPlusPair("$plain&sdk_decision_latency_ms=5&sdk_decision_request_id=$upper", plain))
+    }
 }

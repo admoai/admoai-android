@@ -68,10 +68,20 @@ internal fun expectedSend(served: String, latency: String, id: String): String {
     return beforeFragment + separator + "$LATENCY_NAME=$latency&$REQUEST_ID_NAME=$id" + fragment
 }
 
-/** True when [recorded] is [served] plus exactly the pair the SDK appends, byte for byte (or [served] itself when it held a timing key). */
+/** A latency the SDK can send: whole milliseconds, no sign, no leading zero. */
+internal val LATENCY_VALUE = Regex("^(0|[1-9][0-9]*)$")
+
+/** A request id the SDK can send: a lowercase hyphenated UUID v4. */
+internal val REQUEST_ID_VALUE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+/**
+ * True when [recorded] is [served] plus exactly a pair the SDK can send, byte for byte (or [served]
+ * itself when it held a timing key).
+ */
 internal fun isServedPlusPair(recorded: String, served: String): Boolean {
     if (holdsTimingKey(served)) return recorded == served
     val (latency, id) = pairOf(recorded) ?: return false
+    if (!LATENCY_VALUE.matches(latency) || !REQUEST_ID_VALUE.matches(id)) return false
     return recorded == expectedSend(served, latency, id)
 }
 

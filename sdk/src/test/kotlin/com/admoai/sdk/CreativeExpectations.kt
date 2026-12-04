@@ -320,8 +320,6 @@ internal fun requireBooleanExpectations(id: String, expect: JsonObject) {
 
 private val LATENCY_KEY = "sdk_decision_latency_ms"
 private val REQUEST_ID_KEY = "sdk_decision_request_id"
-private val LATENCY_VALUE = Regex("^(0|[1-9][0-9]*)$")
-private val REQUEST_ID_VALUE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
 /**
  * `latencyPair` (schemaVersion 9). Pure: returns one message per failed claim, empty when all hold.
