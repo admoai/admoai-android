@@ -194,6 +194,18 @@ internal fun describeBeacon(url: String, creative: Creative): String? {
     return null
 }
 
+/** Every tracker URL the creative itself serves (slides included), as served. */
+internal fun servedBeaconUrls(creative: Creative): List<String> = creative.slides.flatMap { slide ->
+    slide.tracking?.views.orEmpty().map { it.url } + slide.tracking?.clicks.orEmpty().map { it.url }
+} + creative.tracking.clicks.orEmpty().map { it.url } + creative.tracking.custom.orEmpty().map { it.url }
+
+/** Each dispatched URL is a served URL of [creative] plus exactly the pair, byte for byte. */
+internal fun checkDispatchedExactAppend(label: String, creative: Creative, dispatched: List<String>) {
+    val served = servedBeaconUrls(creative)
+    val bad = dispatched.filter { url -> served.none { isServedPlusPair(url, it) } }
+    if (bad.isNotEmpty()) expectationFailure("$label: beacons that are not a served URL plus exactly its pair: $bad")
+}
+
 internal fun describeExpected(beacon: JsonObject): String {
     val slide = (beacon["slide"] as? JsonPrimitive)?.content
     val view = (beacon["view"] as? JsonPrimitive)?.contentOrNull
@@ -310,12 +322,11 @@ private val LATENCY_KEY = "sdk_decision_latency_ms"
 private val REQUEST_ID_KEY = "sdk_decision_request_id"
 private val LATENCY_VALUE = Regex("^(0|[1-9][0-9]*)$")
 private val REQUEST_ID_VALUE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
-private val PAIR_SUFFIX = Regex("[?&]$LATENCY_KEY=([^&#]*)&$REQUEST_ID_KEY=([^&#]*)$")
 
 /**
  * `latencyPair` (schemaVersion 9). Pure: returns one message per failed claim, empty when all hold.
- * `everyBeaconCarriesPair`: each recorded URL ends with the two keys, each exactly once, a decimal
- * integer latency and a lowercase UUID v4, and removing them gives back a served URL byte for byte.
+ * `everyBeaconCarriesPair`: each recorded URL ends its query with the two keys, each exactly once, a decimal
+ * integer latency and a lowercase UUID v4, and is a served URL plus exactly that pair, byte for byte (see [expectedSend]).
  * `samePairWithinResponse`: one (latency, id) per response. `distinctIdAcrossResponses`: the ids of
  * different responses differ.
  */
@@ -329,18 +340,30 @@ internal fun checkLatencyPair(
     val pairsPerResponse = responses.map { mutableListOf<Pair<String, String>>() }
     responses.forEachIndexed { r, response ->
         val label = "response ${r + 1}"
-        val servedStripped = response.served.map(::withoutTimingValues)
         if (response.recorded.size != response.served.size) {
             failures += "$label: ${response.served.size} beacon(s) fired but ${response.recorded.size} reached the wire"
         }
         // As a multiset, whatever the value of everyBeaconCarriesPair: [impression, click] is not [imp, imp].
-        val recordedStripped = response.recorded.map(::withoutTimingValues)
-        if (recordedStripped.sorted() != servedStripped.sorted()) {
-            failures += "$label: the beacons on the wire without their pair are $recordedStripped, " +
-                "not the $servedStripped the creative served"
+        val pair = response.recorded.firstNotNullOfOrNull(::pairOf)
+        val wanted = if (everyBeaconCarriesPair && pair != null) {
+            response.served.map { expectedSend(it, pair.first, pair.second) }
+        } else {
+            response.served
+        }
+        val unmatched = wanted.toMutableList()
+        val extra = mutableListOf<String>()
+        for (url in response.recorded) {
+            val hit = unmatched.indexOfFirst {
+                it == url || (!everyBeaconCarriesPair && isServedPlusPair(url, it))
+            }
+            if (hit >= 0) unmatched.removeAt(hit) else extra += url
+        }
+        if (extra.isNotEmpty() || unmatched.isNotEmpty()) {
+            failures += "$label: the beacons on the wire are ${response.recorded}, " +
+                "not the $wanted the creative served plus its pair (not the exact append)"
         }
         for (url in response.recorded) {
-            val match = PAIR_SUFFIX.find(url)
+            val match = pairOf(url)
             if (match == null) {
                 if (everyBeaconCarriesPair) {
                     failures +=
@@ -348,7 +371,7 @@ internal fun checkLatencyPair(
                 }
                 continue
             }
-            val (latency, id) = match.destructured
+            val (latency, id) = match
             pairsPerResponse[r] += latency to id
             if (!everyBeaconCarriesPair) continue
             val keys = url.substringAfter('?', "").substringBefore('#').split('&').map { it.substringBefore('=') }
@@ -361,9 +384,8 @@ internal fun checkLatencyPair(
                     "$label: latency \"$latency\" is not a decimal integer >= 0 in $url"
             }
             if (!REQUEST_ID_VALUE.matches(id)) failures += "$label: id \"$id\" is not a lowercase UUID v4 in $url"
-            val stripped = withoutTimingValues(url.substring(0, match.range.first))
-            if (stripped !in servedStripped) {
-                failures += "$label: $url without the pair is $stripped, which the creative never served"
+            if (response.served.none { isServedPlusPair(url, it) }) {
+                failures += "$label: $url is not any served URL plus exactly the pair, which the creative never served"
             }
         }
     }

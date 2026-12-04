@@ -33,6 +33,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -241,15 +242,17 @@ class FixtureScenariosTest(
         }
         delay(250)
 
-        assertEquals(
-            "$id: first-party beacons, in dispatch order",
-            firstParty.map(::withoutTimingValues),
-            dispatched.map(::withoutTimingValues)
-        )
+        assertEquals("$id: first-party beacons dispatched", firstParty.size, dispatched.size)
+        firstParty.zip(dispatched).forEachIndexed { i, (served, sent) ->
+            assertTrue(
+                "$id: first-party beacon ${i + 1} in dispatch order: $sent is not $served plus its pair",
+                isServedPlusPair(sent, served)
+            )
+        }
         assertEquals(
             "$id: first-party beacons sent",
-            firstParty.map(::withoutTimingValues).sorted(),
-            firstPartyArrived.map(::withoutTimingValues).sorted()
+            emptyList<String>(),
+            servedPlusPairMismatches(firstPartyArrived.toList(), firstParty)
         )
         assertEquals("$id: third-party beacons", thirdParty.sorted(), thirdPartyArrived.toList().sorted())
     }

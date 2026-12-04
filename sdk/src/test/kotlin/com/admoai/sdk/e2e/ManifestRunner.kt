@@ -6,6 +6,7 @@ import com.admoai.sdk.SlideStep
 import com.admoai.sdk.checkClickKeys
 import com.admoai.sdk.checkContentKeys
 import com.admoai.sdk.checkDispatchedBeacons
+import com.admoai.sdk.checkDispatchedExactAppend
 import com.admoai.sdk.checkEngineAcceptedEveryBeacon
 import com.admoai.sdk.checkJourneyStageKey
 import com.admoai.sdk.checkLatencyPair
@@ -22,6 +23,7 @@ import com.admoai.sdk.interactive.LeadFormValueProvider
 import com.admoai.sdk.interactive.LeadFormValues
 import com.admoai.sdk.interactive.SecureFormSurface
 import com.admoai.sdk.interactive.StandardAttributeKey
+import com.admoai.sdk.isServedPlusPair
 import com.admoai.sdk.model.common.JourneyOpt
 import com.admoai.sdk.model.request.DecisionRequestBuilder
 import com.admoai.sdk.model.request.DeviceCategory
@@ -710,6 +712,12 @@ private fun runPinTracking(
     val sent = BeaconRecorder.tracking().map(::withoutTimingValues)
     val counts = sent.groupingBy { it }.eachCount()
     val e = pinTracking["expect"]!!.jsonObject
+    val servedPinUrls = responses.flatten().flatMap { p ->
+        p.tracking?.views.orEmpty().map { it.url } + p.tracking?.taps.orEmpty().map { it.url } +
+            p.tracking?.clicks.orEmpty().map { it.url }
+    }
+    val notExactAppend = BeaconRecorder.tracking().filter { url -> servedPinUrls.none { isServedPlusPair(url, it) } }
+    expect(notExactAppend.isEmpty(), "every beacon sent is a served URL plus exactly its pair (got $notExactAppend)")
 
     if (e.bool("viewsOncePerResponse") == true) {
         val everyViewUrl = responses.flatten().flatMap { p ->
@@ -807,6 +815,7 @@ private fun runSlideTracking(id: String, slideTracking: JsonObject, creative: Cr
         Thread.sleep(1_500)
         val sent = BeaconRecorder.tracking()
         checkDispatchedBeacons(id, e["beacons"], creative, dispatched.map(::withoutTimingValues))
+        checkDispatchedExactAppend(id, creative, dispatched)
         expect(sent.size == wanted, "exactly $wanted tracking GETs reach the engine, nothing stray (got ${sent.size})")
         if (e.bool("engineAcceptsEveryBeacon") == true) {
             val answerDeadline = System.currentTimeMillis() + 10_000

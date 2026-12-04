@@ -100,7 +100,7 @@ class LatencyPairCheckTest {
     @Test
     fun `a served url ending in an ampersand compares equal to the beacon sent for it`() {
         val trailing = "https://t/v1/tracking?e=abc&"
-        val recorded = withPair(trailing, "7", idA)
+        val recorded = "${trailing}sdk_decision_latency_ms=7&sdk_decision_request_id=$idA"
         assertEquals("https://t/v1/tracking?e=abc", withoutTimingValues(recorded))
         assertEquals(withoutTimingValues(trailing), withoutTimingValues(recorded))
         assertEquals(emptyList<String>(), check(LatencyResponse(listOf(trailing), listOf(recorded))))
@@ -138,5 +138,52 @@ class LatencyPairCheckTest {
             }.exceptionOrNull()
             assertTrue("value $bad refused", error is AssertionError && error.message!!.contains("must be a boolean"))
         }
+    }
+
+    private val pair = "sdk_decision_latency_ms=5&sdk_decision_request_id=$idA"
+
+    @Test
+    fun `a doubled ampersand lost from the served url is refused`() {
+        val servedUrl = "https://t/v1/tracking?e=T&&k=d"
+        assertTrue(!isServedPlusPair("https://t/v1/tracking?e=T&k=d&$pair", servedUrl))
+        val r = LatencyResponse(listOf(servedUrl), listOf("https://t/v1/tracking?e=T&k=d&$pair"))
+        assertTrue(check(r).isNotEmpty())
+    }
+
+    @Test
+    fun `an extra ampersand before the pair is refused`() {
+        val servedUrl = "https://t/v1/tracking?e=abc"
+        assertTrue(!isServedPlusPair("https://t/v1/tracking?e=abc&&$pair", servedUrl))
+        assertTrue(check(LatencyResponse(listOf(servedUrl), listOf("$servedUrl&&$pair"))).isNotEmpty())
+    }
+
+    @Test
+    fun `a served url ending in an ampersand gets the pair with no second ampersand`() {
+        val servedUrl = "https://t/v1/tracking?e=abc&"
+        assertTrue(isServedPlusPair("https://t/v1/tracking?e=abc&$pair", servedUrl))
+        assertTrue(!isServedPlusPair("https://t/v1/tracking?e=abc&&$pair", servedUrl))
+    }
+
+    @Test
+    fun `a fragment stays after the pair`() {
+        val servedUrl = "https://t/v1/tracking?e=abc#sec"
+        assertTrue(isServedPlusPair("https://t/v1/tracking?e=abc&$pair#sec", servedUrl))
+        assertTrue(!isServedPlusPair("https://t/v1/tracking?e=abc#sec&$pair", servedUrl))
+        val r = LatencyResponse(listOf(servedUrl), listOf("https://t/v1/tracking?e=abc&$pair#sec"))
+        assertEquals(emptyList<String>(), check(r))
+    }
+
+    @Test
+    fun `a served url without a query gets a question mark before the pair`() {
+        assertTrue(isServedPlusPair("https://t/v1/tracking?$pair", "https://t/v1/tracking"))
+        assertTrue(!isServedPlusPair("https://t/v1/tracking&$pair", "https://t/v1/tracking"))
+    }
+
+    @Test
+    fun `a served url that already holds a timing key is sent unchanged`() {
+        val held = "https://t/v1/tracking?e=abc&sdk_decision_latency_ms=1"
+        assertTrue(isServedPlusPair(held, held))
+        assertTrue(!isServedPlusPair("$held&$pair", held))
+        assertTrue(!isServedPlusPair(withPair(held, "5", idA), held))
     }
 }
