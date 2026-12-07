@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0](https://github.com/admoai/admoai-android/compare/v1.10.0...v1.11.0) (2026-12-07)
+
+
+### Added
+
+* time each decision request and add the timing values to its first-party tracking events ([#179](https://github.com/admoai/admoai-android/issues/179)) ([4f3ebd4](https://github.com/admoai/admoai-android/commit/4f3ebd4d5fe9ae09f83247362a9dd17618ceb8d4))
+
+
+### Documentation
+
+* **readme:** the engine reads the non-binary gender spellings as other ([#183](https://github.com/admoai/admoai-android/issues/183)) ([d6f34b9](https://github.com/admoai/admoai-android/commit/d6f34b9ae614fb3f19cdb83952d75f2dcba44f64))
+
 ## [1.10.0](https://github.com/admoai/admoai-android/compare/v1.9.0...v1.10.0) (2026-12-03)
 
 
