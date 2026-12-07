@@ -1,5 +1,6 @@
 package com.admoai.sdk.model.response
 
+import com.admoai.sdk.DecisionTiming
 import com.admoai.sdk.serialization.AdvertiserOrDefaultSerializer
 import com.admoai.sdk.serialization.ContentListSerializer
 import com.admoai.sdk.serialization.CreativeJourneyOrNullSerializer
@@ -10,6 +11,7 @@ import com.admoai.sdk.serialization.TrackingInfoOrDefaultSerializer
 import com.admoai.sdk.serialization.VastDataOrNullSerializer
 import com.admoai.sdk.serialization.VerificationResourceListSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * Advertisement creative returned from the AdMoai API.
@@ -85,4 +87,12 @@ data class Creative(
         contents, advertiser, template, tracking, metadata, delivery, vast, verificationScriptResources, journey,
         interactiveExperience
     )
+
+    /**
+     * The timing pair of the decision answer this creative came from; the points and slides read
+     * from it carry it to their beacons. Not serialized, not part of equality, dropped by [copy]
+     * (the copy then uses its [tracking]'s pair, if it still has one).
+     */
+    @Transient
+    internal var decisionTiming: DecisionTiming? = null
 }

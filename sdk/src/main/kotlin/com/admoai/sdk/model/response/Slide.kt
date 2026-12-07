@@ -1,5 +1,6 @@
 package com.admoai.sdk.model.response
 
+import com.admoai.sdk.DecisionTiming
 import com.admoai.sdk.serialization.ContentListSerializer
 import com.admoai.sdk.serialization.SlideListSerializer
 import com.admoai.sdk.serialization.SlideTrackingOrNullSerializer
@@ -7,6 +8,7 @@ import com.admoai.sdk.serialization.StrictIntSerializer
 import com.admoai.sdk.serialization.StrictStringSerializer
 import com.admoai.sdk.serialization.TrackingDetailListSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 
 /**
@@ -42,7 +44,11 @@ data class SlideTracking(
     val views: List<TrackingDetail>? = null,
     @Serializable(with = TrackingDetailListSerializer::class)
     val clicks: List<TrackingDetail>? = null
-)
+) {
+    /** See [TrackingInfo.decisionTiming]. Set when the slide is read from its creative; dropped by [copy]. */
+    @Transient
+    internal var decisionTiming: DecisionTiming? = null
+}
 
 /** The `contents` key the engine puts a Carousel's slides under. */
 internal const val SLIDES_CONTENT_KEY = "slides"
@@ -80,7 +86,8 @@ private val slideJson = Json {
 val Creative.slides: List<Slide>
     get() {
         val entry = contents.firstOrNull { it.key == SLIDES_CONTENT_KEY } ?: return emptyList()
+        val timing = decisionTiming ?: tracking.decisionTiming
         return runCatching {
             slideJson.decodeFromJsonElement(SlideListSerializer, entry.value)
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).onEach { it.tracking?.decisionTiming = timing }
     }

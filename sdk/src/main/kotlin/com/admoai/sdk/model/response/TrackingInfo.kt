@@ -1,8 +1,10 @@
 package com.admoai.sdk.model.response
 
+import com.admoai.sdk.DecisionTiming
 import com.admoai.sdk.serialization.ThirdPartyTrackerListSerializer
 import com.admoai.sdk.serialization.TrackingDetailListSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * Tracking URLs for creative events.
@@ -33,7 +35,15 @@ data class TrackingInfo(
     val completions: List<TrackingDetail>? = null,
     @Serializable(with = ThirdPartyTrackerListSerializer::class)
     val thirdPartyTrackers: List<ThirdPartyTracker>? = null
-)
+) {
+    /**
+     * The timing pair of the decision answer this tracking came from, added to its first-party
+     * beacons when the SDK fires them. Not serialized, not part of equality, and dropped by
+     * [copy]: a copy fires its beacons unchanged.
+     */
+    @Transient
+    internal var decisionTiming: DecisionTiming? = null
+}
 
 fun TrackingInfo.getImpressionUrl(key: String = "default"): String? = impressions?.firstOrNull { it.key == key }?.url
 

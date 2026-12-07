@@ -49,6 +49,15 @@ class CredentialRedactionTest {
             )
             try {
                 runBlocking { service.fireTrackingUrl(url).first() }
+                // Ktor's Logging plugin can print its lines from its own coroutine after the call
+                // has returned, so keep capturing until the request and response lines are in.
+                // Bounded: a line that never comes fails here, with what was printed.
+                val deadline = System.nanoTime() + LOG_WAIT_NANOS
+                while (System.nanoTime() < deadline && !printed.toString("UTF-8").hasRequestAndResponse()) {
+                    Thread.sleep(10)
+                }
+                val sofar = printed.toString("UTF-8")
+                assertTrue("the SDK logged the request and the response: $sofar", sofar.hasRequestAndResponse())
             } finally {
                 service.close()
             }
@@ -134,5 +143,11 @@ class CredentialRedactionTest {
             """{"preparationToken":"REDACTED","note":"x"}""",
             CredentialRedaction.redact("""{"preparationToken":"tok","note":"x"}""")
         )
+    }
+
+    private fun String.hasRequestAndResponse() = contains("REQUEST:") && contains("RESPONSE:")
+
+    private companion object {
+        const val LOG_WAIT_NANOS = 5_000_000_000L
     }
 }
