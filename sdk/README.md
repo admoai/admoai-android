@@ -836,7 +836,7 @@ the gap with `NONE`, `ZERO`, `NEVER`, `OTHER` or `PREFER_NOT_TO_SAY`; each of th
 | Key | What it measures | Values that need care |
 |---|---|---|
 | `age_group` | The user's age in **completed years** at the time of the request. `under_18` is below 18, each numbered bucket includes both end ages (`25_34` is 25 to 34), `65_plus` starts at 65. | Unknown age: leave it out. |
-| `gender` | The gender the user stated in their profile. Never inferred. | `prefer_not_to_say` is a choice the user recorded, never a default for a missing answer. `other` is a stated gender other than female or male. |
+| `gender` | The gender the user stated in their profile. Never inferred. | `prefer_not_to_say` is a choice the user recorded, never a default for a missing answer. `other` is a stated gender other than female or male. An app that already sends `gender` as a raw custom target (`addCustomTarget(key = "gender", value = ...)`) may keep sending `non-binary`, `non_binary` or `nonbinary`: the engine reads these three spellings as `other` (targeting and reporting). The enum offers only the four values. |
 | `account_type` | The account or profile the request is made for: the one selected now, not every membership the user has. | `other` is a known type outside the four named ones, not "unknown". |
 | `subscription_status` | The state of the one subscription or pass relevant to this request. | `none` means known to have no current or previous relevant subscription. With no single relevant subscription, leave it out or use a segment. |
 | `account_tenure` | The age of the user's **account**, from its creation: not the age of the app installation. | Days are explained below. |
