@@ -300,7 +300,21 @@ class FormExperienceTest {
         transport.page("bridge-ready")
         transport.page("prepared")
         c.open()
-        transport.say(LeadFormFixtures.activated(keys = keys))
+        val activated = if (c.formType == FormExperienceType.PREFERENCE_COLLECTOR) {
+            JsonObject(
+                LeadFormFixtures.runtimeFixture("activated-preference-collector").let { base ->
+                    base + (
+                        "payload" to JsonObject(
+                            base.getValue("payload").jsonObject +
+                                ("requestedAttributeKeys" to buildJsonArray { keys.forEach { add(JsonPrimitive(it)) } })
+                        )
+                        )
+                }
+            ).toString()
+        } else {
+            LeadFormFixtures.activated(keys = keys)
+        }
+        transport.say(activated)
     }
 
     @Test
@@ -343,8 +357,8 @@ class FormExperienceTest {
         opened(c, listOf("email"))
         scheduler.advance(0)
         assertEquals(0, lookups)
-        val prefill = transport.sentOf("prefill").single()
-        assertFalse(prefill.toString().contains("viewer@example.invalid"))
+        assertTrue(transport.sentOf("prefill").isEmpty())
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
     }
 
     @Test

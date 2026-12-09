@@ -28,7 +28,11 @@ sealed class LeadFormState {
      * Carries only the receipt, never an answer.
      */
     class Submitted(val leadId: String, val submittedAt: String) : LeadFormState() {
-        /** The receipt of the completed response, whatever the form's type: the same value as [leadId]. */
+        /**
+         * The receipt of the completed response, whatever the form's type. For a Preference Collector
+         * survey it is the survey response's id (`response_…`), which [leadId] also carries, because
+         * this closed type gains no case; read this one for every form type.
+         */
         val responseId: String get() = leadId
 
         override fun equals(other: Any?): Boolean =

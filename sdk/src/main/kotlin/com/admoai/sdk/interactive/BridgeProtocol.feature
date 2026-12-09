@@ -103,3 +103,23 @@ Feature: The SDK and the hosted form trust only well-formed bridge messages of t
     Given the contract's handshake deadline fixture
     Then the SDK waits for each step exactly as long as the vendored contract says
     And a missed deadline ends in the contract's error code, which can be retried
+
+  @PC-BR-306 @PC-BR-150
+  Scenario: every valid survey message of the contract is accepted in a survey's order
+    Given a bridge for a Preference Collector survey
+    When each valid survey fixture arrives after the messages it depends on, with no prefill exchanged
+    Then every one is accepted, the survey's step URLs and its response receipt included
+
+  @PC-BR-325 @PC-BR-326
+  Scenario: a lead form keeps its strict order and refuses what only a survey sends
+    Given a bridge for a Lead Generation form that was activated
+    Then the app cannot report it visible before the prefill was applied
+    And a step URL, a step reach event, a survey activation and a survey receipt are refused
+
+  @PC-BR-150 @PC-BR-309
+  Scenario: a survey exchanges no prefill and refuses a lead's activation and receipt
+    Given a bridge for a Preference Collector survey
+    Then a Lead Generation activation is refused
+    And the app cannot send a prefill, and a prefill_applied is refused
+    And a lead receipt is refused
+

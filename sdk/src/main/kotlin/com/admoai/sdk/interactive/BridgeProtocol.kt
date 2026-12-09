@@ -28,7 +28,9 @@ internal object BridgeProtocol {
         val type: String,
         val direction: String,
         val after: List<String>,
-        val fields: Map<String, JsonObject>
+        val fields: Map<String, JsonObject>,
+        /** Exactly one of these fields must be present (the message-level `exactlyOneOf`). */
+        val exactlyOneOf: List<String> = emptyList()
     )
 
     private fun load(name: String): JsonObject {
@@ -72,7 +74,8 @@ internal object BridgeProtocol {
                 type = type,
                 direction = m.getValue("direction").jsonPrimitive.content,
                 after = m.getValue("after").jsonArray.map { it.jsonPrimitive.content },
-                fields = m.getValue("payload").jsonObject.mapValues { it.value.jsonObject }
+                fields = m.getValue("payload").jsonObject.mapValues { it.value.jsonObject },
+                exactlyOneOf = m["exactlyOneOf"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
             )
         }
     }
@@ -111,12 +114,22 @@ internal object BridgeProtocol {
         }
         for ((name, fieldSpec) in spec.fields) {
             val value = payload[name]
+            // `presentWhen`: the field is present exactly when another field holds one of the listed values.
+            val presentWhen = fieldSpec["presentWhen"]?.jsonObject
+            if (presentWhen != null) {
+                val wanted = presentWhen.all { (other, values) ->
+                    val actual = payload[other].let { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+                    values.jsonArray.any { it.jsonPrimitive.content == actual }
+                }
+                if (wanted != (value != null)) return name
+            }
             if (value == null) {
                 if (fieldSpec["required"]?.jsonPrimitive?.booleanOrNull == true) return name
                 continue
             }
             if (!valid(fieldSpec, value, name)) return name
         }
+        if (spec.exactlyOneOf.isNotEmpty() && spec.exactlyOneOf.count { it in payload } != 1) return EXACTLY_ONE_OF
         return null
     }
 
@@ -201,6 +214,9 @@ internal object BridgeProtocol {
     internal fun validChannel(s: String): Boolean = channelPattern.matches(s)
 
     internal const val UNKNOWN_FIELD = "unknown_field"
+
+    /** The fault of a payload that breaks its message's `exactlyOneOf` (none or several of the fields). */
+    internal const val EXACTLY_ONE_OF = "exactly_one_of"
 
     private const val CHANNEL_BYTES = 24
 
@@ -315,7 +331,14 @@ internal sealed class Received {
  * exchanged so far (sent and received), which the contract's `after` lists are checked against.
  * Not thread-safe; the controller drives it from one thread.
  */
-internal class BridgeSession(private val instanceId: String, private val channel: String) {
+internal class BridgeSession(
+    private val instanceId: String,
+    private val channel: String,
+    /** The form's type: what the descriptor said; `activated` must say the same. */
+    private val formType: FormExperienceType = FormExperienceType.LEAD_GENERATION
+) {
+    private val survey = formType == FormExperienceType.PREFERENCE_COLLECTOR
+
     init {
         require(BridgeProtocol.validInstanceId(instanceId)) { "bad_instance_id" }
         require(BridgeProtocol.validChannel(channel)) { "bad_channel" }
@@ -372,6 +395,7 @@ internal class BridgeSession(private val instanceId: String, private val channel
         ) {
             return Received.Refused("out_of_order", type)
         }
+        typeFault(type, payload)?.let { return Received.Refused(it, type) }
         when (type) {
             SUBMITTING -> submissionUnanswered = true
 
@@ -394,6 +418,9 @@ internal class BridgeSession(private val instanceId: String, private val channel
         require(spec != null && spec.direction == APP_TO_RUNTIME) { "unknown_type" }
         BridgeProtocol.firstPayloadFault(spec, payload)?.let { throw IllegalArgumentException("bad_payload:$it") }
         require(spec.after.isEmpty() || spec.after.any { it in exchanged }) { "out_of_order" }
+        // A survey exchanges no prefill; a lead form still shows itself only after prefill_applied.
+        require(!(survey && type == PREFILL)) { "not_for_form_type" }
+        require(survey || type != BECAME_VISIBLE || PREFILL_APPLIED in exchanged) { "out_of_order" }
         val text = buildJsonObject {
             put("type", type)
             put("instanceId", instanceId)
@@ -520,12 +547,43 @@ internal class BridgeSession(private val instanceId: String, private val channel
 
     private fun JsonElement?.asString(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+    /**
+     * What the catalog alone cannot say, per form type: `activated` names this form's type (absent
+     * means Lead Generation); a survey exchanges no prefill; its receipt is a `responseId`, a lead's a
+     * `leadId`; step tracking (`step_event`, `form_stage_reach`) belongs to surveys only. A fixed
+     * reason, or null when the message fits this form.
+     */
+    private fun typeFault(type: String, payload: JsonObject): String? = when (type) {
+        ACTIVATED -> {
+            val named = payload["formType"].asString() ?: FormExperienceType.LEAD_GENERATION.wireName
+            if (named != formType.wireName) "wrong_form_type" else null
+        }
+
+        PREFILL_APPLIED -> if (survey) "not_for_form_type" else null
+
+        SUBMITTED -> if (survey == (RESPONSE_ID in payload)) null else "wrong_receipt"
+
+        STEP_EVENT -> if (survey) null else "not_for_form_type"
+
+        EVENT -> if (!survey && payload["name"].asString() == FORM_STAGE_REACH) "not_for_form_type" else null
+
+        else -> null
+    }
+
     private companion object {
         const val RUNTIME_TO_APP = "runtime_to_app"
         const val APP_TO_RUNTIME = "app_to_runtime"
         const val SUBMITTING = "submitting"
         const val SUBMITTED = "submitted"
         const val SUBMIT_FAILED = "submit_failed"
+        const val ACTIVATED = "activated"
+        const val PREFILL = "prefill"
+        const val PREFILL_APPLIED = "prefill_applied"
+        const val BECAME_VISIBLE = "became_visible"
+        const val STEP_EVENT = "step_event"
+        const val EVENT = "event"
+        const val FORM_STAGE_REACH = "form_stage_reach"
+        const val RESPONSE_ID = "responseId"
         val ENVELOPE_KEYS = setOf("type", "instanceId", "channel", "payload")
 
         /** Far above the contract's deepest message (envelope, payload, a list, its items). */

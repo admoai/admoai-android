@@ -146,7 +146,7 @@ class LeadFormController internal constructor(
     private var host: LeadFormHost? = host
     private var transportFactory: (() -> BridgeTransport)? = transportFactory
 
-    private var session = BridgeSession(descriptor.formInstanceId, channel)
+    private var session = BridgeSession(descriptor.formInstanceId, channel, descriptor.type)
     private val mutableState = MutableStateFlow<LeadFormState>(LeadFormState.Idle)
     private var transport: BridgeTransport? = null
     private var surfaceUnavailable = false
@@ -547,7 +547,7 @@ class LeadFormController internal constructor(
         val t = transport ?: return
         reloadOnRetry = false
         // A fresh page: a fresh bridge session, and nothing of the previous page's handshake counts.
-        session = BridgeSession(descriptor.formInstanceId, channel)
+        session = BridgeSession(descriptor.formInstanceId, channel, descriptor.type)
         bridgeReadyCount = 0
         activateSent = false
         activatedReceived = false
@@ -862,7 +862,8 @@ class LeadFormController internal constructor(
             val item = it.jsonObject
             item.string("name") to item.string("url")
         }
-        startPrefill()
+        // A survey exchanges no prefill: it is ready to show as soon as it is activated.
+        if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) onPrefillApplied() else startPrefill()
     }
 
     /** Asks the app for the requested values, at most once per activation, within the contract's time. */
@@ -1012,7 +1013,9 @@ class LeadFormController internal constructor(
     private fun onSubmitted(payload: JsonObject) {
         if (!isVisibleState()) return
         submittedReceived = true
-        mutableState.value = LeadFormState.Submitted(payload.string("leadId"), payload.string("submittedAt"))
+        // The session already refused a receipt of the other form type: a survey's is its responseId.
+        val receipt = if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) "responseId" else "leadId"
+        mutableState.value = LeadFormState.Submitted(payload.string(receipt), payload.string("submittedAt"))
     }
 
     private fun onExternalUrl(payload: JsonObject) {

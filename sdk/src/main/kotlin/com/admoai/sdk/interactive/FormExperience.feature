@@ -111,7 +111,7 @@ Feature: An app reads and opens the form a creative carries, Lead Generation or 
     And a survey controller the viewer opened
     When the survey's page names attribute keys on activation
     Then the app's value provider is never asked
-    And the page is answered with no value
+    And no prefill is exchanged: the survey is ready to show
 
   @PC-BR-310
   Scenario: a device without a secure form view gets no survey controller

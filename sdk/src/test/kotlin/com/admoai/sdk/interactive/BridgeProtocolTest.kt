@@ -58,6 +58,36 @@ class BridgeProtocolTest {
         false to "submitted", true to "dispose"
     )
 
+    /** A survey's conversation: no prefill, its own activation, step URLs and receipt. */
+    private val surveyConversation = listOf(
+        false to "bridge-ready", true to "initialize", false to "prepared", true to "activate",
+        false to "activated-preference-collector", false to "step-event", true to "became-visible",
+        false to "event", false to "event-form-stage-reach", false to "submitting",
+        false to "submitted-preference-collector", false to "request-external-url", true to "dispose"
+    )
+
+    /** The runtime fixtures only a survey exchanges. */
+    private val surveyOnlyFixtures =
+        setOf(
+            "activated-preference-collector",
+            "step-event",
+            "event-form-stage-reach",
+            "submitted-preference-collector"
+        )
+
+    private fun surveySession() = BridgeSession(instanceId, channel, FormExperienceType.PREFERENCE_COLLECTOR)
+
+    private fun surveySessionThrough(last: String): BridgeSession = surveySession().also { s ->
+        for ((appSends, name) in surveyConversation) {
+            if (appSends) {
+                encodeFixture(s, File("$root/app-to-runtime/$name.json"))
+            } else {
+                accepted(s.receive(read("runtime-to-app/$name.json")))
+            }
+            if (name == last) return@also
+        }
+    }
+
     /** The valid runtime fixtures in an order that respects each message's `after`. */
     private val runtimeOrder = conversation.filter { !it.first }.map { it.second }
 
@@ -112,7 +142,11 @@ class BridgeProtocolTest {
             .map { it.getValue("type").jsonPrimitive.content }
             .toSet()
         val fixtureNames = files("runtime-to-app").map { it.nameWithoutExtension }.toSet()
-        assertEquals("the order lists every runtime fixture", fixtureNames, runtimeOrder.toSet())
+        assertEquals(
+            "the lead order lists every runtime fixture but the survey-only ones",
+            fixtureNames - surveyOnlyFixtures,
+            runtimeOrder.toSet()
+        )
         assertEquals(
             "every runtime message has a fixture",
             runtimeTypes,
@@ -486,5 +520,58 @@ class BridgeProtocolTest {
         assertEquals(outcome.getValue("errorCode").jsonPrimitive.content, BridgeContract.handshakeTimeoutErrorCode)
         assertEquals("true", outcome.getValue("retryable").jsonPrimitive.content)
         assertTrue(BridgeProtocol.retryable(BridgeContract.handshakeTimeoutErrorCode, true))
+    }
+
+    @Test
+    fun `every valid survey message of the contract is accepted in a survey's order`() {
+        val s = surveySession()
+        surveyConversation.forEach { (appSends, name) ->
+            if (appSends) {
+                encodeFixture(s, File("$root/app-to-runtime/$name.json"))
+                return@forEach
+            }
+            val text = read("runtime-to-app/$name.json")
+            val got = accepted(s.receive(text))
+            assertEquals(parse(text).getValue("payload"), got.payload)
+        }
+    }
+
+    @Test
+    fun `a lead form keeps its strict order and refuses what only a survey sends`() {
+        val s = sessionThrough("activated")
+        // became_visible still waits for prefill_applied on a lead form.
+        val early = runCatching { encodeFixture(s, File("$root/app-to-runtime/became-visible.json")) }
+        assertEquals("out_of_order", early.exceptionOrNull()?.message)
+        assertEquals("not_for_form_type", refused(s.receive(read("runtime-to-app/step-event.json"))))
+        assertEquals(
+            "not_for_form_type",
+            refused(sessionThrough("event").receive(read("runtime-to-app/event-form-stage-reach.json")))
+        )
+        assertEquals(
+            "wrong_form_type",
+            refused(sessionThrough("activate").receive(read("runtime-to-app/activated-preference-collector.json")))
+        )
+        val submitting = sessionThrough("submit-failed").also {
+            accepted(it.receive(read("runtime-to-app/submitting.json")))
+        }
+        assertEquals(
+            "wrong_receipt",
+            refused(submitting.receive(read("runtime-to-app/submitted-preference-collector.json")))
+        )
+    }
+
+    @Test
+    fun `a survey exchanges no prefill and refuses a lead's activation and receipt`() {
+        assertEquals(
+            "wrong_form_type",
+            refused(surveySessionThrough("activate").receive(read("runtime-to-app/activated.json")))
+        )
+        val s = surveySessionThrough("activated-preference-collector")
+        val prefill = runCatching { encodeFixture(s, File("$root/app-to-runtime/prefill.json")) }
+        assertEquals("not_for_form_type", prefill.exceptionOrNull()?.message)
+        // Never answered, since a survey sends no prefill: refused whatever came before.
+        refused(s.receive(read("runtime-to-app/prefill-applied.json")))
+        val submitting = surveySessionThrough("submitting")
+        assertEquals("wrong_receipt", refused(submitting.receive(read("runtime-to-app/submitted.json"))))
     }
 }
