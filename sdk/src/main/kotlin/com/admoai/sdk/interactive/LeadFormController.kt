@@ -199,6 +199,13 @@ class LeadFormController internal constructor(
 
     private var requested: Set<StandardAttributeKey> = emptySet()
     private var events: Map<String, String> = emptyMap()
+
+    /**
+     * A survey's step URLs since the last `activated`, by step id (contract pack F2, `step_event`).
+     * A new activation replaces them; the fired set below survives it, so a step is reported once
+     * per form instance even across reloads.
+     */
+    private val stepUrls = LinkedHashMap<String, String>()
     private val fired = HashSet<String>()
     private var lookupId = 0
     private var prefillDone = true
@@ -421,6 +428,7 @@ class LeadFormController internal constructor(
         disarm()
         requested = emptySet()
         events = emptyMap()
+        stepUrls.clear()
         val t = transport
         if (t != null) {
             if (pageMessageReceived) {
@@ -553,6 +561,7 @@ class LeadFormController internal constructor(
         activatedReceived = false
         requested = emptySet()
         events = emptyMap()
+        stepUrls.clear()
         lookupId++
         cancelLookupTimer?.invoke()
         cancelLookupTimer = null
@@ -764,6 +773,9 @@ class LeadFormController internal constructor(
 
             "event" -> onEvent(payload)
 
+            // A repeated step keeps the URL it was first given.
+            "step_event" -> stepUrls.putIfAbsent(payload.string("stepId"), payload.string("url"))
+
             else -> Unit
         }
     }
@@ -862,6 +874,7 @@ class LeadFormController internal constructor(
             val item = it.jsonObject
             item.string("name") to item.string("url")
         }
+        stepUrls.clear()
         // A survey exchanges no prefill: it is ready to show as soon as it is activated.
         if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) onPrefillApplied() else startPrefill()
     }
@@ -938,6 +951,14 @@ class LeadFormController internal constructor(
 
     private fun onEvent(payload: JsonObject) {
         val name = payload.string("name")
+        if (name == FORM_STAGE_REACH) {
+            // Fires the URL the page gave for this step, never one the SDK composes; a step it never
+            // gave is dropped. At most once per step per form instance.
+            val stepId = payload.string("stepId")
+            val url = stepUrls[stepId] ?: return
+            if (fired.add("$FORM_STAGE_REACH:$stepId")) fireEvent(url)
+            return
+        }
         val url = events[name] ?: return
         if (name == WEBSITE_CTA_CLICK && !websiteLinkHanded) {
             // The Website click is counted only when the Website link is handed to the app. A click the
@@ -1071,6 +1092,7 @@ private const val RENDERER_GONE = "renderer_gone"
 private const val BRIDGE_ERROR = "bridge_error"
 
 private const val WEBSITE_CTA_CLICK = "website_cta_click"
+private const val FORM_STAGE_REACH = "form_stage_reach"
 
 /** How long a ready form may wait for the app to show it, in foreground time. The same in every Admoai SDK. */
 private const val VISIBLE_TIMEOUT_MS = 30_000L

@@ -23,6 +23,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -385,5 +386,178 @@ class FormExperienceTest {
         val submitted = LeadFormState.Submitted("lead_01KG000000000000000000L001", "2026-11-12T15:05:00Z")
         assertEquals(submitted.leadId, submitted.responseId)
         assertFalse(submitted.toString().contains("answer"))
+    }
+
+    // K3: a survey controller on its own fake page, clock and tracking.
+
+    private var clockNow = 0L
+    private val expiry = 1_000_000L
+    private val firedUrls = mutableListOf<String>()
+    private val noHost = object : LeadFormHost {
+        override fun onRequestClose(controller: LeadFormController) = Unit
+
+        override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) =
+            Unit
+    }
+
+    private fun surveyController(on: FakeTransport = transport) = LeadFormController(
+        descriptor = FormExperience(
+            type = FormExperienceType.PREFERENCE_COLLECTOR,
+            formId = "form_01KG000000000000000000F101",
+            formInstanceId = LeadFormFixtures.instanceId,
+            preparedVersionId = "form_version_01KG000000000000000000V101",
+            expiresAtEpochMillis = expiry,
+            launchUrl = LeadFormFixtures.LAUNCH_URL,
+            preparationToken = LeadFormFixtures.TOKEN
+        ),
+        presentation = LeadFormPresentation.FULL_SCREEN,
+        host = noHost,
+        transportFactory = { on },
+        clock = { clockNow },
+        channel = LeadFormFixtures.channel,
+        valueProvider = null,
+        fireTracking = { firedUrls += it },
+        scheduler = scheduler
+    )
+
+    private fun stepUrl(n: Int) = LeadFormFixtures.runtimeFixture("step-event")
+        .getValue("payload").jsonObject.getValue("url").jsonPrimitive.content.replace("STEP_1", "STEP_$n")
+
+    private fun stepEvent(url: String) = LeadFormFixtures.runtimeFixture("step-event").let { base ->
+        JsonObject(
+            base + ("payload" to JsonObject(base.getValue("payload").jsonObject + ("url" to JsonPrimitive(url))))
+        )
+    }.toString()
+
+    private fun reached(stepId: String) = LeadFormFixtures.runtimeFixture("event-form-stage-reach").let { base ->
+        JsonObject(
+            base + ("payload" to JsonObject(base.getValue("payload").jsonObject + ("stepId" to JsonPrimitive(stepId))))
+        )
+    }.toString()
+
+    private val firstStep = "form_stage_01KG000000000000000000S001"
+
+    private fun activatedSurvey(c: LeadFormController, on: FakeTransport = transport) {
+        c.prepare()
+        on.page("bridge-ready")
+        on.page("prepared")
+        c.open()
+        on.page("activated-preference-collector")
+    }
+
+    private fun visibleSurvey(c: LeadFormController) {
+        activatedSurvey(c)
+        c.setVisible(true)
+        assertEquals(LeadFormState.Visible, c.state.value)
+    }
+
+    @Test
+    fun `a survey step is reported once per form instance with the URL its page gave`() {
+        val c = surveyController()
+        visibleSurvey(c)
+        transport.page("step-event")
+        transport.page("event-form-stage-reach")
+        transport.page("event-form-stage-reach")
+        assertEquals(1, firedUrls.size)
+        // The URL as the page gave it: the SDK adds no step to it (no decision timing on this descriptor).
+        assertEquals(stepUrl(1), firedUrls.single())
+
+        // A reload reactivates the page: the step table is replaced, the fired set is kept.
+        transport.page("activated-preference-collector")
+        transport.page("step-event")
+        transport.page("event-form-stage-reach")
+        assertEquals(1, firedUrls.size)
+    }
+
+    @Test
+    fun `a step the page never gave a URL for is dropped without failing the survey`() {
+        val c = surveyController()
+        visibleSurvey(c)
+        transport.say(reached("form_stage_01KG000000000000000000S009"))
+        assertTrue(firedUrls.isEmpty())
+        assertEquals(LeadFormState.Visible, c.state.value)
+    }
+
+    @Test
+    fun `a repeated step URL keeps the first one`() {
+        val c = surveyController()
+        visibleSurvey(c)
+        transport.say(stepEvent(stepUrl(1)))
+        transport.say(stepEvent(stepUrl(7)))
+        transport.say(reached(firstStep))
+        assertEquals(listOf(stepUrl(1)), firedUrls)
+    }
+
+    @Test
+    fun `an expired survey preparation never opens and releases its view`() {
+        val c = surveyController()
+        c.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        clockNow = expiry
+        c.open()
+        assertEquals(LeadFormState.Expired, c.state.value)
+        assertTrue(transport.sentOf("activate").isEmpty())
+        assertEquals(1, transport.destroyed)
+        // A second tap stays expired: the app is told, never left with a tap that does nothing.
+        c.open()
+        assertEquals(LeadFormState.Expired, c.state.value)
+    }
+
+    @Test
+    fun `a survey page that cannot load for now can be retried in the same view`() {
+        val c = surveyController()
+        c.open()
+        assertEquals(LeadFormState.Preparing, c.state.value)
+        transport.loadFailed(null)
+        assertEquals(LeadFormState.Failed("temporary_failure", true), c.state.value)
+        assertEquals(0, transport.destroyed)
+        c.retry()
+        assertEquals(2, transport.loads.size)
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        assertEquals(LeadFormState.Activating, c.state.value)
+        transport.page("activated-preference-collector")
+        assertEquals(LeadFormState.ReadyToShow, c.state.value)
+    }
+
+    @Test
+    fun `a survey whose completion answer was lost stays on screen for the page to recover`() {
+        val c = surveyController()
+        visibleSurvey(c)
+        val before = c.view()
+        transport.page("submitting")
+        assertEquals(LeadFormState.Submitting, c.state.value)
+        transport.page("submit-failed")
+        assertEquals(LeadFormState.Visible, c.state.value)
+        assertSame(before, c.view())
+        transport.page("submitting")
+        transport.page("submitted-preference-collector")
+        val done = c.state.value as LeadFormState.Submitted
+        assertTrue(done.responseId.startsWith("response_"))
+    }
+
+    @Test
+    fun `a survey whose renderer was killed can be retried before it opens and ends after`() {
+        val c = surveyController()
+        c.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        c.open()
+        transport.gone()
+        assertEquals(LeadFormState.Failed("renderer_gone", true), c.state.value)
+        c.retry()
+        assertEquals(1, transport.renewed)
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        assertEquals(LeadFormState.Activating, c.state.value)
+
+        val other = FakeTransport()
+        val shown = surveyController(on = other)
+        activatedSurvey(shown, other)
+        shown.setVisible(true)
+        other.gone()
+        assertEquals(LeadFormState.Failed("renderer_gone", false), shown.state.value)
+        assertEquals(1, other.destroyed)
     }
 }
