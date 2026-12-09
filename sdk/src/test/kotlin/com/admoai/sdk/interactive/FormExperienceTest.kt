@@ -572,6 +572,50 @@ class FormExperienceTest {
     }
 
     @Test
+    fun `a survey whose deadline passed in the background reads expired as soon as the app is back`() {
+        val listeners = mutableListOf<(Boolean) -> Unit>()
+        val app = object : LeadFormForeground {
+            override var isForeground = true
+
+            override fun observe(listener: (Boolean) -> Unit): () -> Unit {
+                listeners += listener
+                return { listeners -= listener }
+            }
+        }
+        val c = LeadFormController(
+            descriptor = FormExperience(
+                type = FormExperienceType.PREFERENCE_COLLECTOR,
+                formId = "form_01KG000000000000000000F101",
+                formInstanceId = LeadFormFixtures.instanceId,
+                preparedVersionId = "form_version_01KG000000000000000000V101",
+                expiresAtEpochMillis = expiry,
+                launchUrl = LeadFormFixtures.LAUNCH_URL,
+                preparationToken = LeadFormFixtures.TOKEN
+            ),
+            presentation = LeadFormPresentation.FULL_SCREEN,
+            host = noHost,
+            transportFactory = { transport },
+            clock = { clockNow },
+            channel = LeadFormFixtures.channel,
+            valueProvider = null,
+            scheduler = scheduler,
+            foreground = app
+        )
+        c.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        app.isForeground = false
+        listeners.toList().forEach { it(false) }
+        // The device slept: real time passed the deadline, the uptime timer has not fired.
+        clockNow = expiry + 60_000
+        assertEquals(LeadFormState.Prepared, c.state.value)
+        app.isForeground = true
+        listeners.toList().forEach { it(true) }
+        assertEquals(LeadFormState.Expired, c.state.value)
+        assertTrue("the watch stops once the survey ended", listeners.isEmpty())
+    }
+
+    @Test
     fun `a survey page that cannot load for now can be retried in the same view`() {
         val c = surveyController()
         c.open()

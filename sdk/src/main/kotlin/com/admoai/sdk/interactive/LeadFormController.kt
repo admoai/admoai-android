@@ -1081,6 +1081,7 @@ class LeadFormController internal constructor(
     /** The viewer tapped this form at least once: from then on only [open] judges its deadline. */
     private var tapped = false
     private var cancelExpiryWatch: (() -> Unit)? = null
+    private var stopExpiryForeground: (() -> Unit)? = null
 
     /**
      * A survey never tapped moves to [LeadFormState.Expired] by itself at its deadline, so the app can
@@ -1103,10 +1104,23 @@ class LeadFormController internal constructor(
     private fun stopExpiryWatch() {
         cancelExpiryWatch?.invoke()
         cancelExpiryWatch = null
+        stopExpiryForeground?.invoke()
+        stopExpiryForeground = null
     }
 
     init {
-        if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) watchExpiry()
+        if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) {
+            // The deadline is real time (the token expires on the server whatever the app does), but
+            // the timer runs on uptime, which a sleeping device stops: back in the foreground, judge again.
+            stopExpiryForeground = foreground.observe { back ->
+                if (back && cancelExpiryWatch != null) {
+                    cancelExpiryWatch?.invoke()
+                    watchExpiry()
+                }
+            }
+            watchExpiry()
+            if (cancelExpiryWatch == null) stopExpiryWatch()
+        }
     }
 
     private companion object {
