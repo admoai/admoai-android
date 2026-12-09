@@ -45,13 +45,12 @@ class FormExperienceTest {
         File("src/test/resources/interactive-experience-contract/decision/creative-descriptor.json").readText()
     ).jsonObject.getValue("interactiveExperience").jsonObject
 
-    // Provisional until the contract pack's survey descriptor fixture lands (adhub F2); replace with its verbatim copy.
-    private val surveyDescriptor: JsonObject = JsonObject(
-        contractDescriptor.toMutableMap().apply {
-            put("type", JsonPrimitive("preference_collector"))
-            remove("prefillAttributeKeys")
-        }
-    )
+    // The contract pack's own survey descriptor (adhub F2), vendored verbatim.
+    private val surveyDescriptor: JsonObject = json.parseToJsonElement(
+        File(
+            "src/test/resources/interactive-experience-contract/decision/creative-descriptor-preference-collector.json"
+        ).readText()
+    ).jsonObject.getValue("interactiveExperience").jsonObject
 
     private val ordinary = buildJsonObject { put("delivery", "json") }
 
@@ -114,9 +113,9 @@ class FormExperienceTest {
         assertEquals("preference_collector", experience.type)
         val form = creative.formExperience!!
         assertEquals(FormExperienceType.PREFERENCE_COLLECTOR, form.type)
-        assertEquals("form_01KG000000000000000000F001", form.formId)
+        assertEquals("form_01KG000000000000000000F101", form.formId)
         assertEquals("form_instance_01KG000000000000000000N001", form.formInstanceId)
-        assertEquals("form_version_01KG000000000000000000V002", form.preparedVersionId)
+        assertEquals("form_version_01KG000000000000000000V101", form.preparedVersionId)
         assertEquals(1_794_496_500_000L, form.expiresAtEpochMillis) // 2026-11-12T15:15:00Z
     }
 
