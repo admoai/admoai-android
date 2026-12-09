@@ -308,6 +308,8 @@ class LeadFormController internal constructor(
      */
     fun open() {
         if (disposed) return
+        tapped = true
+        stopExpiryWatch()
         when (val s = mutableState.value) {
             LeadFormState.Idle, LeadFormState.Preparing, LeadFormState.Prepared -> if (expired()) {
                 expire()
@@ -421,6 +423,7 @@ class LeadFormController internal constructor(
     fun dispose() {
         if (disposed) return
         disposed = true
+        stopExpiryWatch()
         isWaitingToPrepare = false
         lookupId++
         cancelLookupTimer?.invoke()
@@ -468,6 +471,7 @@ class LeadFormController internal constructor(
     /** Moves to a state the form never leaves, releasing the view and the hidden place it held. */
     private fun end(state: LeadFormState) {
         disarm()
+        stopExpiryWatch()
         isWaitingToPrepare = false
         pendingOpen = false
         finished = true
@@ -1074,6 +1078,37 @@ class LeadFormController internal constructor(
         }
     }
 
+    /** The viewer tapped this form at least once: from then on only [open] judges its deadline. */
+    private var tapped = false
+    private var cancelExpiryWatch: (() -> Unit)? = null
+
+    /**
+     * A survey never tapped moves to [LeadFormState.Expired] by itself at its deadline, so the app can
+     * stop showing its creative before a tap that could never open it. Lead Generation forms keep
+     * their behaviour: only [prepare] and [open] judge their deadline.
+     */
+    private fun watchExpiry() {
+        cancelExpiryWatch = null
+        if (disposed || ended || tapped) return
+        if (expired()) {
+            expire()
+            return
+        }
+        val monotonic = descriptor.deadlineElapsedRealtimeMillis
+        val left = if (monotonic != null) monotonic - elapsedRealtime() else descriptor.expiresAtEpochMillis - clock()
+        // Judged again when it fires: a timer that ran early (or a clock that moved) arms again.
+        cancelExpiryWatch = scheduler.postDelayed(left.coerceAtLeast(EXPIRY_RECHECK_MS)) { watchExpiry() }
+    }
+
+    private fun stopExpiryWatch() {
+        cancelExpiryWatch?.invoke()
+        cancelExpiryWatch = null
+    }
+
+    init {
+        if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) watchExpiry()
+    }
+
     private companion object {
         val EMPTY = JsonObject(emptyMap())
 
@@ -1090,6 +1125,9 @@ private const val SURFACE_UNAVAILABLE = "surface_unavailable"
 private const val RENDERER_GONE = "renderer_gone"
 
 private const val BRIDGE_ERROR = "bridge_error"
+
+/** The shortest wait before a survey's deadline is judged again. */
+private const val EXPIRY_RECHECK_MS = 1_000L
 
 private const val WEBSITE_CTA_CLICK = "website_cta_click"
 private const val FORM_STAGE_REACH = "form_stage_reach"

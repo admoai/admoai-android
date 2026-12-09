@@ -171,6 +171,13 @@ Feature: An app reads and opens the form a creative carries, Lead Generation or 
     Then the survey reads expired, so the app hides the ad or asks for a new one
     And nothing is activated and its view is released
 
+  @PC-BR-143
+  Scenario: a survey never tapped expires by itself at its deadline
+    Given a survey prepared and on screen that the viewer has not tapped
+    When its preparation deadline passes
+    Then the survey reads expired without a tap and its view is released, so the app stops showing it
+    And a survey the viewer already tapped, and a Lead Generation form, are not expired by the clock alone
+
   @PC-BR-162
   Scenario: a survey page that cannot load for now can be retried in the same view
     Given a survey whose page failed to load because the device is offline or the server failed

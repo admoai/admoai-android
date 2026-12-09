@@ -3,6 +3,7 @@ package com.admoai.sdk.interactive
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -551,6 +552,22 @@ class BridgeProtocolTest {
             "wrong_form_type",
             refused(sessionThrough("activate").receive(read("runtime-to-app/activated-preference-collector.json")))
         )
+        // A lead page never sends formType: the one value it can take names a survey.
+        val namedLead = parse(read("runtime-to-app/activated.json")).let { base ->
+            JsonObject(
+                base + (
+                    "payload" to JsonObject(
+                        base.getValue("payload").jsonObject + ("formType" to JsonPrimitive("lead_generation"))
+                    )
+                    )
+            )
+        }.toString()
+        assertEquals("bad_payload:formType", refused(sessionThrough("activate").receive(namedLead)))
+        // A lead receipt carrying a survey's id is refused.
+        val bothIds = sessionThrough("submit-failed").also {
+            accepted(it.receive(read("runtime-to-app/submitting.json")))
+        }
+        assertTrue(refused(bothIds.receive(read("invalid/runtime-to-app/submitted-both-ids.json"))).isNotEmpty())
         val submitting = sessionThrough("submit-failed").also {
             accepted(it.receive(read("runtime-to-app/submitting.json")))
         }
