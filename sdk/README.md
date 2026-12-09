@@ -3777,7 +3777,7 @@ never adds the step to it. Never fire a survey's events yourself.
 
 ### Expiry and recovery
 
-- **The 15-minute deadline** is the same as for Lead Generation, but a survey not opened in time moves to `LeadFormState.Expired` by itself, without a tap: collect `controller.state`. Stop showing the creative, never fire its click, and request a new ad; the survey does not prepare again. Call `open()` before you fire the click, as above, so a tap at the deadline fires none.
+- **The 15-minute deadline** is the same as for Lead Generation, but a survey not opened in time moves to `LeadFormState.Expired` by itself, without a tap: collect `controller.state`. Stop showing the creative, never fire its click, and request a new ad; the survey does not prepare again. The deadline is real time: if it passes while the app is in the background, the survey moves to expired as soon as the app comes back. Call `open()` before you fire the click, as above, so a tap at the deadline fires none.
 - **Offline, or the page could not load** before the survey opened: `LeadFormState.Failed(retryable = true)`; `retry()` loads it again for the same survey.
 - **A submission whose answer was lost**: the survey page asks the form service and shows the result; your app only sees `LeadFormState.Submitted` when the response was accepted.
 - **The web content stopped** after the survey opened: `LeadFormState.Failed("renderer_gone", retryable = false)`. Close it and remove the ad.
