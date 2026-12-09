@@ -126,6 +126,19 @@ Feature: An app reads and opens the form a creative carries, Lead Generation or 
     Then the survey controller is disposed
     And the lead controller is not
 
+  @PC-BR-313
+  Scenario: turning lead forms off disposes every lead controller and keeps surveys
+    Given an app that opted in to Lead Generation, declared surveys, and holds a lead controller and a survey controller
+    When it turns the Lead Generation opt-in off
+    Then the lead controller is disposed
+    And the survey controller is not
+
+  @PC-BR-164 @PC-BR-313
+  Scenario: signing out disposes every form of every type
+    Given an app that holds a lead controller and a survey controller
+    When the signed-in person changes or the app disposes all forms on sign-out
+    Then both controllers are disposed, so no one sees another person's saved answers
+
   @PC-BR-314
   Scenario: a completed form's receipt is read the same way whatever its type
     Given a controller whose form was completed

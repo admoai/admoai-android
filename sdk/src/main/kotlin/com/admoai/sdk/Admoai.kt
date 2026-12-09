@@ -205,10 +205,19 @@ class Admoai private constructor() {
     val interactiveExperiencesEnabled: Boolean
         get() = leadFormValueProvider != null && canHostLeadForms()
 
-    /** Turns the Lead Generation opt-in off: requests stop declaring support. */
+    /**
+     * Turns the Lead Generation opt-in off: requests stop declaring support, and every Lead
+     * Generation form is disposed. Preference Collector surveys are left as they are (see
+     * [disablePreferenceCollector]).
+     */
     fun disableInteractiveExperiences() {
         leadFormValueProvider = null
-        disposeAllLeadForms()
+        // Lead Generation forms only: a survey holds none of the app's values and stays open, as
+        // turning surveys off leaves lead forms open. No form created before this call can look up or
+        // send a value any more.
+        val detached = leadFormRegistry.invalidateWhere { it.formType == FormExperienceType.LEAD_GENERATION }
+        if (detached.isEmpty()) return
+        formScheduler().post { detached.forEach { it.dispose() } }
     }
 
     /**

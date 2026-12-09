@@ -382,6 +382,28 @@ class FormExperienceTest {
     }
 
     @Test
+    fun `turning lead forms off disposes every lead controller and keeps surveys`() {
+        val sdk = sdk(lead = true, surveys = true)
+        val lead = sdk.createFormController(context, live(contractDescriptor), LeadFormPresentation.INLINE, formHost)!!
+        val survey = sdk.createFormController(context, live(surveyDescriptor), LeadFormPresentation.INLINE, formHost)!!
+        sdk.disableInteractiveExperiences()
+        scheduler.advance(0)
+        assertEquals(LeadFormState.Disposed, lead.state.value)
+        assertNotEquals(LeadFormState.Disposed, survey.state.value)
+    }
+
+    @Test
+    fun `signing out disposes every form of every type`() {
+        val sdk = sdk(lead = true, surveys = true)
+        val lead = sdk.createFormController(context, live(contractDescriptor), LeadFormPresentation.INLINE, formHost)!!
+        val survey = sdk.createFormController(context, live(surveyDescriptor), LeadFormPresentation.INLINE, formHost)!!
+        sdk.disposeAllLeadForms()
+        scheduler.advance(0)
+        assertEquals(LeadFormState.Disposed, lead.state.value)
+        assertEquals(LeadFormState.Disposed, survey.state.value)
+    }
+
+    @Test
     fun `a completed form's receipt is read the same way whatever its type`() {
         val submitted = LeadFormState.Submitted("lead_01KG000000000000000000L001", "2026-11-12T15:05:00Z")
         assertEquals(submitted.leadId, submitted.responseId)
