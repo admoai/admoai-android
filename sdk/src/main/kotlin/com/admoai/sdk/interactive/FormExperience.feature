@@ -126,6 +126,12 @@ Feature: An app reads and opens the form a creative carries, Lead Generation or 
     Then the survey controller is disposed
     And the lead controller is not
 
+  @PC-BR-313
+  Scenario: a survey requested while surveys are being turned off is never handed out
+    Given an app that declared surveys asks for a survey controller
+    When it turns surveys off on another thread while that controller is being created
+    Then it gets no controller, and the survey can never prepare or open after the opt-out
+
   @PC-BR-314
   Scenario: a completed form's receipt is read the same way whatever its type
     Given a controller whose form was completed

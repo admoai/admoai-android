@@ -229,7 +229,7 @@ class Admoai private constructor() {
      */
     fun disablePreferenceCollector() {
         preferenceCollectorDeclared = false
-        val detached = leadFormRegistry.detachWhere { it.formType == FormExperienceType.PREFERENCE_COLLECTOR }
+        val detached = leadFormRegistry.detachSurveys()
         if (detached.isEmpty()) return
         formScheduler().post { detached.forEach { it.dispose() } }
     }
@@ -304,6 +304,9 @@ class Admoai private constructor() {
         // Read the generation before the provider: an opt-out or user change from here on makes the
         // controller stale, so registration below refuses it.
         val generation = leadFormRegistry.currentGeneration()
+        // Likewise for surveys: read before the declaration, so a survey opt-out from here on makes
+        // registration refuse this controller (the opt-out clears the declaration, then advances it).
+        val surveyGeneration = leadFormRegistry.currentSurveyGeneration()
         val provider = leadFormValueProvider
         val declared = when (form.type) {
             FormExperienceType.LEAD_GENERATION -> provider != null
@@ -335,7 +338,8 @@ class Admoai private constructor() {
             onSurfaceUnavailable = ::onSecureFormSurfaceFailed,
             foreground = leadFormForeground ?: ProcessForeground
         )
-        if (!leadFormRegistry.register(controller, generation)) {
+        val survey = surveyGeneration.takeIf { form.type == FormExperienceType.PREFERENCE_COLLECTOR }
+        if (!leadFormRegistry.register(controller, generation, survey)) {
             // The user changed or the app opted out while this controller was being created.
             formScheduler().post { controller.dispose() }
             return null
