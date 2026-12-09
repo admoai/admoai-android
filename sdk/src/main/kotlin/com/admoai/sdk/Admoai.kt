@@ -12,6 +12,7 @@ import com.admoai.sdk.exception.AdMoaiConfigurationException
 import com.admoai.sdk.exception.AdMoaiNetworkException
 import com.admoai.sdk.interactive.BridgeProtocol
 import com.admoai.sdk.interactive.BridgeTransport
+import com.admoai.sdk.interactive.FormExperience
 import com.admoai.sdk.interactive.FormExperienceType
 import com.admoai.sdk.interactive.InteractiveExperienceOptIn
 import com.admoai.sdk.interactive.LeadFormController
@@ -222,9 +223,15 @@ class Admoai private constructor() {
         preferenceCollectorDeclared = true
     }
 
-    /** Stops declaring Preference Collector surveys: requests no longer ask for survey ads. */
+    /**
+     * Stops declaring Preference Collector surveys: requests no longer ask for survey ads, and every
+     * survey controller this SDK handed out is disposed. Lead Generation forms are left as they are.
+     */
     fun disablePreferenceCollector() {
         preferenceCollectorDeclared = false
+        val detached = leadFormRegistry.detachWhere { it.formType == FormExperienceType.PREFERENCE_COLLECTOR }
+        if (detached.isEmpty()) return
+        formScheduler().post { detached.forEach { it.dispose() } }
     }
 
     /**
@@ -252,6 +259,8 @@ class Admoai private constructor() {
      * [enableInteractiveExperiences]), the device has no secure form view, or the creative has no
      * usable Lead Generation experience: render that creative as before, or not at all.
      *
+     * It never opens a Preference Collector survey: use [createFormController] for every form type.
+     *
      * Call it on the main thread, once per served creative, and dispose the controller when its
      * form goes away.
      */
@@ -261,27 +270,63 @@ class Admoai private constructor() {
         presentation: LeadFormPresentation,
         host: LeadFormHost
     ): LeadFormController? {
+        val lead = creative.interactiveExperience as? InteractiveExperience.LeadGeneration ?: return null
+        return createController(context, lead.formExperience, presentation, host)
+    }
+
+    /**
+     * Creates the controller that prepares and opens the form of [creative], whatever its type (see
+     * [Creative.formExperience]): a Lead Generation form or a Preference Collector survey, shown as
+     * [presentation] and reporting to [host]. Returns null when the app did not declare that type
+     * ([enableInteractiveExperiences] for Lead Generation, [enablePreferenceCollector] for surveys),
+     * the device has no secure form view, or the creative opens no usable form: render that creative
+     * as an ordinary ad without the form, or not at all.
+     *
+     * A survey asks the app for no value. Call it on the main thread, once per served creative, and
+     * dispose the controller when its form goes away.
+     */
+    fun createFormController(
+        context: Context,
+        creative: Creative,
+        presentation: LeadFormPresentation,
+        host: LeadFormHost
+    ): LeadFormController? {
+        val form = creative.formExperience ?: return null
+        return createController(context, form, presentation, host)
+    }
+
+    private fun createController(
+        context: Context,
+        form: FormExperience,
+        presentation: LeadFormPresentation,
+        host: LeadFormHost
+    ): LeadFormController? {
         // Read the generation before the provider: an opt-out or user change from here on makes the
         // controller stale, so registration below refuses it.
         val generation = leadFormRegistry.currentGeneration()
         val provider = leadFormValueProvider
-        if (provider == null || !canHostLeadForms()) return null
-        val descriptor = creative.interactiveExperience as? InteractiveExperience.LeadGeneration ?: return null
+        val declared = when (form.type) {
+            FormExperienceType.LEAD_GENERATION -> provider != null
+            FormExperienceType.PREFERENCE_COLLECTOR -> preferenceCollectorDeclared
+            else -> false
+        }
+        if (!declared || !canHostLeadForms()) return null
         // The bridge can only carry an instance the contract allows; any other would never reach the form.
-        if (!BridgeProtocol.validInstanceId(descriptor.formInstanceId)) return null
-        val origin = originOf(descriptor.launchUrl) ?: return null
+        if (!BridgeProtocol.validInstanceId(form.formInstanceId)) return null
+        val origin = originOf(form.launchUrl) ?: return null
         val factory = leadFormTransportFactory
         // Only the application context is kept: a controller the app holds across a configuration
         // change must not keep the Activity it was created from. The form view borrows its parent's
         // context while attached (see SecureFormWebView).
         val appContext = context.applicationContext ?: context
         val controller = LeadFormController(
-            descriptor = descriptor,
+            descriptor = form,
             presentation = presentation,
             host = host,
             transportFactory = { factory?.invoke(appContext, origin) ?: SecureFormWebView(appContext, origin) },
             log = { log(it, LogLevel.DEBUG) },
-            valueProvider = provider,
+            // A survey never sees the app's Lead Generation values.
+            valueProvider = provider.takeIf { form.type == FormExperienceType.LEAD_GENERATION },
             fireTracking = ::fireFormEvent,
             scheduler = formScheduler(),
             registry = leadFormRegistry,

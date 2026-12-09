@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -249,5 +250,127 @@ class FormExperienceTest {
         assertNotEquals(FormExperienceType.LEAD_GENERATION, later)
         assertNotEquals(FormExperienceType.PREFERENCE_COLLECTOR, later)
         assertEquals(FormExperienceType("quiz_v9"), later)
+    }
+
+    // --- the general entry point (createFormController) ----------------------------------------
+
+    private val transport = FakeTransport()
+    private val scheduler = FakeScheduler()
+    private val context = mockk<Context>(relaxed = true)
+    private var lookups = 0
+
+    private val formHost = object : LeadFormHost {
+        override fun onRequestClose(controller: LeadFormController) = Unit
+
+        override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) =
+            Unit
+    }
+
+    private val countingProvider = object : LeadFormValueProvider {
+        override fun availableKeys(): Set<StandardAttributeKey> = setOf(StandardAttributeKey.EMAIL)
+
+        override fun lookUpValues(keys: Set<StandardAttributeKey>, completion: LeadFormValues) {
+            lookups++
+            completion.complete(mapOf(StandardAttributeKey.EMAIL to "viewer@example.invalid"))
+        }
+    }
+
+    /** A descriptor still open for an hour, so the controller treats it as fresh. */
+    private fun live(descriptor: JsonObject): Creative {
+        val expires = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            .format(java.util.Date(System.currentTimeMillis() + 3_600_000L))
+        return decodeSurvey(JsonObject(descriptor + ("expiresAt" to JsonPrimitive(expires))))
+    }
+
+    private fun sdk(lead: Boolean = false, surveys: Boolean = false, secure: Boolean = true): Admoai {
+        Admoai.initialize(
+            SDKConfig(baseUrl = "https://test.admoai.com", apiVersion = "2025-11-01", networkClientEngine = null)
+        )
+        return Admoai.getInstance().also {
+            it.secureFormSurfaceAvailable = { secure }
+            it.leadFormScheduler = scheduler
+            it.leadFormTransportFactory = { _, _ -> transport }
+            if (lead) it.enableInteractiveExperiences(countingProvider)
+            if (surveys) it.enablePreferenceCollector()
+        }
+    }
+
+    private fun opened(c: LeadFormController, keys: List<String>) {
+        c.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        c.open()
+        transport.say(LeadFormFixtures.activated(keys = keys))
+    }
+
+    @Test
+    fun `an app that declared surveys opens a survey through the general entry point`() {
+        val c = sdk(
+            surveys = true
+        ).createFormController(context, live(surveyDescriptor), LeadFormPresentation.INLINE, formHost)
+        assertNotNull(c)
+        assertEquals(FormExperienceType.PREFERENCE_COLLECTOR, c!!.formType)
+        c.prepare()
+        assertTrue(
+            transport.loads.single().startsWith(contractDescriptor.getValue("launchUrl").jsonPrimitive.content + "#")
+        )
+    }
+
+    @Test
+    fun `an app that did not declare surveys gets no survey controller`() {
+        assertNull(
+            sdk(
+                lead = true
+            ).createFormController(context, live(surveyDescriptor), LeadFormPresentation.INLINE, formHost)
+        )
+    }
+
+    @Test
+    fun `a Lead Generation creative opens through the general entry point as a lead form`() {
+        val c = sdk(
+            lead = true
+        ).createFormController(context, live(contractDescriptor), LeadFormPresentation.INLINE, formHost)
+        assertNotNull(c)
+        assertEquals(FormExperienceType.LEAD_GENERATION, c!!.formType)
+        opened(c, listOf("email"))
+        assertEquals(1, lookups)
+    }
+
+    @Test
+    fun `a survey never asks the app for a value, even when its page names keys`() {
+        val c = sdk(lead = true, surveys = true)
+            .createFormController(context, live(surveyDescriptor), LeadFormPresentation.INLINE, formHost)!!
+        opened(c, listOf("email"))
+        scheduler.advance(0)
+        assertEquals(0, lookups)
+        val prefill = transport.sentOf("prefill").single()
+        assertFalse(prefill.toString().contains("viewer@example.invalid"))
+    }
+
+    @Test
+    fun `a device without a secure form view gets no survey controller`() {
+        assertNull(
+            sdk(surveys = true, secure = false)
+                .createFormController(context, live(surveyDescriptor), LeadFormPresentation.INLINE, formHost)
+        )
+    }
+
+    @Test
+    fun `turning surveys off disposes every survey controller and keeps lead forms`() {
+        val sdk = sdk(lead = true, surveys = true)
+        val lead = sdk.createFormController(context, live(contractDescriptor), LeadFormPresentation.INLINE, formHost)!!
+        val survey = sdk.createFormController(context, live(surveyDescriptor), LeadFormPresentation.INLINE, formHost)!!
+        sdk.disablePreferenceCollector()
+        scheduler.advance(0)
+        assertEquals(LeadFormState.Disposed, survey.state.value)
+        assertNotEquals(LeadFormState.Disposed, lead.state.value)
+    }
+
+    @Test
+    fun `a completed form's receipt is read the same way whatever its type`() {
+        val submitted = LeadFormState.Submitted("lead_01KG000000000000000000L001", "2026-11-12T15:05:00Z")
+        assertEquals(submitted.leadId, submitted.responseId)
+        assertFalse(submitted.toString().contains("answer"))
     }
 }

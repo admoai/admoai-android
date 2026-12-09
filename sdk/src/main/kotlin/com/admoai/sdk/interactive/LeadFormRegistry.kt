@@ -70,6 +70,16 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
         next.resumeWaitingPrepare()
     }
 
+    /**
+     * Detaches the live controllers [predicate] picks, without advancing the generation (the others
+     * keep their values), and returns them for the caller to dispose on the main thread.
+     */
+    fun detachWhere(predicate: (LeadFormController) -> Boolean): List<LeadFormController> = synchronized(controllers) {
+        val detached = controllers.mapNotNull { it.get() }.filter(predicate)
+        controllers.removeAll { ref -> ref.get().let { it == null || it in detached } }
+        detached
+    }
+
     /** Forgets every controller without disposing them. */
     fun clear() = synchronized(controllers) { controllers.clear() }
 
