@@ -404,6 +404,26 @@ class FormExperienceTest {
     }
 
     @Test
+    fun `a survey requested while surveys are being turned off is never handed out`() {
+        val sdk = sdk(lead = true, surveys = true)
+        // The opt-out lands after the declaration was read and before the controller registers.
+        var interleave = true
+        sdk.secureFormSurfaceAvailable = {
+            if (interleave) {
+                interleave = false
+                sdk.disablePreferenceCollector()
+            }
+            true
+        }
+        assertNull(sdk.createFormController(context, live(surveyDescriptor), LeadFormPresentation.INLINE, formHost))
+        // A lead form created the same way is unaffected by a survey opt-out.
+        interleave = false
+        assertNotNull(
+            sdk.createFormController(context, live(contractDescriptor), LeadFormPresentation.INLINE, formHost)
+        )
+    }
+
+    @Test
     fun `a completed form's receipt is read the same way whatever its type`() {
         val submitted = LeadFormState.Submitted("lead_01KG000000000000000000L001", "2026-11-12T15:05:00Z")
         assertEquals(submitted.leadId, submitted.responseId)
