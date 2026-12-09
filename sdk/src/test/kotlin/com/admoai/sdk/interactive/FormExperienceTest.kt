@@ -527,6 +527,51 @@ class FormExperienceTest {
     }
 
     @Test
+    fun `a survey never tapped expires by itself at its deadline`() {
+        val c = surveyController()
+        c.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        clockNow = expiry - 1
+        scheduler.advance(expiry - 1)
+        assertEquals(LeadFormState.Prepared, c.state.value)
+        clockNow = expiry
+        scheduler.advance(1_000)
+        assertEquals(LeadFormState.Expired, c.state.value)
+        assertEquals(1, transport.destroyed)
+
+        // Tapped before the deadline: the clock alone never ends it.
+        clockNow = 0
+        val other = FakeTransport()
+        val tapped = surveyController(on = other)
+        activatedSurvey(tapped, other)
+        clockNow = expiry + 1
+        scheduler.advance(2 * expiry)
+        // Unshown that long, it fails its show deadline as any form does, but it is never expired.
+        assertNotEquals(LeadFormState.Expired, tapped.state.value)
+
+        // A Lead Generation form keeps its behaviour: only prepare and open judge its deadline.
+        clockNow = 0
+        val leadOn = FakeTransport()
+        val lead = LeadFormController(
+            descriptor = LeadFormFixtures.descriptor(expires = expiry).formExperience,
+            presentation = LeadFormPresentation.FULL_SCREEN,
+            host = noHost,
+            transportFactory = { leadOn },
+            clock = { clockNow },
+            channel = LeadFormFixtures.channel,
+            valueProvider = null,
+            scheduler = scheduler
+        )
+        lead.prepare()
+        leadOn.page("bridge-ready")
+        leadOn.page("prepared")
+        clockNow = expiry + 1
+        scheduler.advance(2 * expiry)
+        assertNotEquals(LeadFormState.Expired, lead.state.value)
+    }
+
+    @Test
     fun `a survey page that cannot load for now can be retried in the same view`() {
         val c = surveyController()
         c.open()
