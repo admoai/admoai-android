@@ -43,7 +43,7 @@ Add the dependency to your app's `build.gradle.kts`:
 <!-- x-release-please-start-version -->
 ```kotlin
 dependencies {
-    implementation("com.admoai:admoai-android:1.10.0")
+    implementation("com.admoai:admoai-android:1.11.0")
 }
 ```
 <!-- x-release-please-end-version -->
@@ -53,7 +53,7 @@ Or in Groovy (`build.gradle`):
 <!-- x-release-please-start-version -->
 ```groovy
 dependencies {
-    implementation 'com.admoai:admoai-android:1.10.0'
+    implementation 'com.admoai:admoai-android:1.11.0'
 }
 ```
 <!-- x-release-please-end-version -->
@@ -2351,7 +2351,7 @@ The advertiser buys a lead, not a visit. Your code decides three things:
 <!-- x-release-please-start-version -->
 ```kotlin
 dependencies {
-    implementation("com.admoai:admoai-android:1.10.0")
+    implementation("com.admoai:admoai-android:1.11.0")
 }
 ```
 <!-- x-release-please-end-version -->
