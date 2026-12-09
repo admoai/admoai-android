@@ -12,6 +12,7 @@ import com.admoai.sdk.exception.AdMoaiConfigurationException
 import com.admoai.sdk.exception.AdMoaiNetworkException
 import com.admoai.sdk.interactive.BridgeProtocol
 import com.admoai.sdk.interactive.BridgeTransport
+import com.admoai.sdk.interactive.FormExperienceType
 import com.admoai.sdk.interactive.InteractiveExperienceOptIn
 import com.admoai.sdk.interactive.LeadFormController
 import com.admoai.sdk.interactive.LeadFormForeground
@@ -141,6 +142,9 @@ class Admoai private constructor() {
     @Volatile
     private var leadFormValueProvider: LeadFormValueProvider? = null
 
+    @Volatile
+    private var preferenceCollectorDeclared: Boolean = false
+
     /** Test seam: whether this device's WebView can host the Lead Generation form. */
     @VisibleForTesting
     @Volatile
@@ -205,6 +209,30 @@ class Admoai private constructor() {
         leadFormValueProvider = null
         disposeAllLeadForms()
     }
+
+    /**
+     * Declares that this app shows Preference Collector surveys: from now on each decision request
+     * says so, and the app can receive survey ads. Surveys need no value provider and send no
+     * attribute key. Independent of [enableInteractiveExperiences], which declares Lead Generation:
+     * an app may declare either or both, and receives only the types it declared.
+     *
+     * Surveys are served on apiVersion "2025-11-01" only.
+     */
+    fun enablePreferenceCollector() {
+        preferenceCollectorDeclared = true
+    }
+
+    /** Stops declaring Preference Collector surveys: requests no longer ask for survey ads. */
+    fun disablePreferenceCollector() {
+        preferenceCollectorDeclared = false
+    }
+
+    /**
+     * Whether this app's requests declare Preference Collector surveys: it called
+     * [enablePreferenceCollector], has not turned it off since, and this device can host the form.
+     */
+    val preferenceCollectorEnabled: Boolean
+        get() = preferenceCollectorDeclared && canHostLeadForms()
 
     /**
      * Disposes every Lead Generation form this SDK handed out. Apps that do not use [UserConfig] call
@@ -462,6 +490,7 @@ class Admoai private constructor() {
         // Always from the opt-in state: a declaration carried by the request object is never trusted.
         val interactiveExperience = InteractiveExperienceOptIn.requestExtension(
             leadFormValueProvider,
+            preferenceCollectorDeclared,
             ::canHostLeadForms
         ) { e ->
             // The exception class only: a message could carry a value the app holds.
@@ -469,11 +498,22 @@ class Admoai private constructor() {
         }
         val declaredApiVersion = sdkConfig?.apiVersion
         if (interactiveExperience != null && (declaredApiVersion == null || declaredApiVersion < "2025-11-01")) {
-            log(
-                "Lead Generation ads are served on apiVersion \"2025-11-01\" only; " +
-                    "this request declares support but will not be served one.",
-                LogLevel.WARNING
-            )
+            if (leadFormValueProvider != null) {
+                log(
+                    "Lead Generation ads are served on apiVersion \"2025-11-01\" only; " +
+                        "this request declares support but will not be served one.",
+                    LogLevel.WARNING
+                )
+            }
+            if (interactiveExperience.supportedTypes?.contains(FormExperienceType.PREFERENCE_COLLECTOR.wireName) ==
+                true
+            ) {
+                log(
+                    "Preference Collector surveys are served on apiVersion \"2025-11-01\" only; " +
+                        "this request declares surveys but will not be served one.",
+                    LogLevel.WARNING
+                )
+            }
         }
 
         return DecisionRequest(
@@ -903,6 +943,7 @@ class Admoai private constructor() {
                 (instance?.apiService as? Closeable)?.close()
                 instance?.thirdPartyDispatcher?.close()
                 instance?.leadFormValueProvider = null
+                instance?.preferenceCollectorDeclared = false
                 instance?.secureFormSurfaceAvailable = SecureFormSurface::isAvailable
                 instance?.leadFormTransportFactory = null
                 instance?.leadFormScheduler = null

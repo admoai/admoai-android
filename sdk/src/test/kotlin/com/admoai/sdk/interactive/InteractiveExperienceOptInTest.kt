@@ -276,6 +276,116 @@ class InteractiveExperienceOptInTest {
         assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
     }
 
+    private val surveyOnly =
+        """{"supported":true,"availableAttributeKeys":[],"supportedTypes":["preference_collector"]}"""
+
+    @Test
+    fun `an app that opted in to Lead Generation only sends what earlier SDK versions sent`() {
+        Admoai.getInstance().enableInteractiveExperiences(
+            provider(StandardAttributeKey.FULL_NAME, StandardAttributeKey.EMAIL, StandardAttributeKey.PHONE)
+        )
+        assertEquals(fixture("request-supported-with-keys.json")["interactiveExperience"], declared())
+        assertFalse(wire().contains("supportedTypes"))
+    }
+
+    @Test
+    fun `an app that declares surveys only asks for surveys and no attribute key`() {
+        Admoai.getInstance().enablePreferenceCollector()
+        assertEquals(json.parseToJsonElement(surveyOnly), declared())
+    }
+
+    @Test
+    fun `an app that declares both lists both types and its lead keys`() {
+        Admoai.getInstance().enableInteractiveExperiences(provider(StandardAttributeKey.EMAIL))
+        Admoai.getInstance().enablePreferenceCollector()
+        val expected =
+            """{"supported":true,"availableAttributeKeys":["email"],"supportedTypes":["lead_generation","preference_collector"]}"""
+        assertEquals(json.parseToJsonElement(expected), declared())
+    }
+
+    @Test
+    fun `a device without a secure form view does not declare surveys`() {
+        val baseline = wire()
+        Admoai.getInstance().secureFormSurfaceAvailable = { false }
+        Admoai.getInstance().enablePreferenceCollector()
+        assertUnchangedFrom(baseline)
+    }
+
+    @Test
+    fun `an app that turns surveys off stops declaring them`() {
+        Admoai.getInstance().enableInteractiveExperiences(
+            provider(StandardAttributeKey.FULL_NAME, StandardAttributeKey.EMAIL, StandardAttributeKey.PHONE)
+        )
+        Admoai.getInstance().enablePreferenceCollector()
+        assertNotNull((declared() as JsonObject)["supportedTypes"])
+        Admoai.getInstance().disablePreferenceCollector()
+        assertEquals(fixture("request-supported-with-keys.json")["interactiveExperience"], declared())
+        assertFalse(wire().contains("supportedTypes"))
+    }
+
+    @Test
+    fun `a survey declaration a request cannot set by hand`() {
+        val baseline = wire()
+        val forged = builder().build().copy(
+            interactiveExperience = InteractiveExperienceCapability(true, emptyList(), listOf("preference_collector"))
+        )
+        assertEquals(baseline, wire(forged))
+        assertFalse(wire(forged).contains("interactiveExperience"))
+    }
+
+    @Test
+    fun `an app that declared surveys on an older API version is warned that surveys will not serve`() {
+        listOf("2025-01-01", null).forEach { version ->
+            Admoai.resetForTesting()
+            init(apiVersion = version)
+            val logs = captureLogs()
+            Admoai.getInstance().enablePreferenceCollector()
+            wire()
+            assertTrue(
+                "expected the survey apiVersion warning for $version",
+                logs.any {
+                    it.second == Admoai.LogLevel.WARNING &&
+                        it.first.contains("surveys are served on apiVersion \"2025-11-01\" only")
+                }
+            )
+            assertFalse(logs.any { it.first.contains("Lead Generation") })
+        }
+    }
+
+    @Test
+    fun `an app compiled against the release before surveys still builds and copies its declaration`() {
+        val listClass = Class.forName("java.util.List")
+        val ctor = InteractiveExperienceCapability::class.java.getConstructor(
+            Boolean::class.javaPrimitiveType!!,
+            listClass
+        )
+        val built = ctor.newInstance(true, listOf("email", "phone")) as InteractiveExperienceCapability
+        assertEquals(listOf("email", "phone"), built.availableAttributeKeys)
+        assertEquals(null, built.supportedTypes)
+
+        val copy = InteractiveExperienceCapability::class.java.getMethod(
+            "copy",
+            Boolean::class.javaPrimitiveType!!,
+            listClass
+        )
+        val copied = copy.invoke(built, false, listOf("email", "phone")) as InteractiveExperienceCapability
+        assertEquals(false, copied.supported)
+        assertEquals(null, copied.supportedTypes)
+        assertFalse(json.encodeToString(copied).contains("supportedTypes"))
+    }
+
+    @Test
+    fun `the app can read back whether it declared surveys`() {
+        assertFalse(Admoai.getInstance().preferenceCollectorEnabled)
+        Admoai.getInstance().enablePreferenceCollector()
+        assertTrue(Admoai.getInstance().preferenceCollectorEnabled)
+        Admoai.getInstance().secureFormSurfaceAvailable = { false }
+        assertFalse(Admoai.getInstance().preferenceCollectorEnabled)
+        Admoai.getInstance().secureFormSurfaceAvailable = { true }
+        Admoai.getInstance().disablePreferenceCollector()
+        assertFalse(Admoai.getInstance().preferenceCollectorEnabled)
+    }
+
     private companion object {
         const val SECRET = "secret-value-xyz"
     }

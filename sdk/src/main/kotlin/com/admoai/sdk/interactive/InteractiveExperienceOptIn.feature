@@ -1,11 +1,13 @@
-Feature: An app opts in to Lead Generation and declares which standard values it holds
+Feature: An app declares which forms it opens: Lead Generation with the standard values it holds, Preference Collector surveys, or both
   As a publisher's tech team
-  I want Lead Generation support to be declared only when my app explicitly opts in
+  I want each form type to be declared only when my app explicitly opts in to that type
   So that an SDK upgrade never serves a form my app cannot show, and no user value leaves the device with the ad request
 
   The request declares key names only. Values are asked for later, after the viewer taps and
-  the form's configuration is fixed. Lead Generation is served on apiVersion "2025-11-01";
-  "2025-01-01" accepts and ignores the declaration.
+  the form's configuration is fixed. Surveys ask the app for no value. Both types are served on
+  apiVersion "2025-11-01"; "2025-01-01" accepts and ignores the declaration.
+  An app that declares Lead Generation only sends exactly what earlier SDK versions sent; once it
+  declares surveys the request lists every type it declared, and only those.
 
   Scenario: an SDK update alone declares nothing
     Given an app that has not opted in to Lead Generation
@@ -65,3 +67,64 @@ Feature: An app opts in to Lead Generation and declares which standard values it
     Then it reads that it is not opted in
     When it opts in, it reads that it is opted in
     And when it turns the opt-in off, it reads that it is not opted in
+
+  @PC-BR-303 @PC-BR-305 @PC-BR-325
+  Scenario: an app that opted in to Lead Generation only sends what earlier SDK versions sent
+    Given an app that opted in to Lead Generation with a provider holding full name, email and phone
+    And it has not declared surveys
+    When it requests a decision
+    Then the request body is byte-for-byte the Lead Generation request of earlier SDK versions
+    And it lists no form types
+
+  @PC-BR-303 @PC-BR-307
+  Scenario: an app that declares surveys only asks for surveys and no attribute key
+    Given an app that declared surveys and did not opt in to Lead Generation
+    When it requests a decision
+    Then the request declares form support with an empty key list
+    And it lists the form types preference_collector only
+
+  @PC-BR-307
+  Scenario: an app that declares both lists both types and its lead keys
+    Given an app that opted in to Lead Generation with a provider holding email
+    And it declared surveys
+    When it requests a decision
+    Then the request lists the keys email
+    And it lists the form types lead_generation, preference_collector in that order
+
+  @PC-BR-310
+  Scenario: a device without a secure form view does not declare surveys
+    Given an app that declared surveys on a device whose WebView has no origin-scoped message listener
+    When it requests a decision
+    Then the request body is byte-for-byte what earlier SDK versions sent
+
+  @PC-BR-303
+  Scenario: an app that turns surveys off stops declaring them
+    Given an app that opted in to Lead Generation, declared surveys, then turned surveys off
+    When it requests a decision
+    Then the request body is byte-for-byte the Lead Generation request of earlier SDK versions
+
+  Scenario: a survey declaration a request cannot set by hand
+    Given an app that has not declared surveys
+    When it builds a request object that already lists the form type preference_collector
+    Then the request sent carries no declaration
+
+  @PC-BR-308
+  Scenario: an app that declared surveys on an older API version is warned that surveys will not serve
+    Given an app that declared surveys without apiVersion "2025-11-01"
+    When it requests a decision
+    Then a warning says Preference Collector surveys are served on apiVersion "2025-11-01" only
+    And no warning speaks of Lead Generation
+
+  @PC-BR-302
+  Scenario: an app compiled against the release before surveys still builds and copies its declaration
+    Given an app compiled against the release before surveys that constructs and copies a form declaration with two fields
+    When it runs with this SDK
+    Then those calls still link and the declaration lists no form types
+
+  @PC-BR-303
+  Scenario: the app can read back whether it declared surveys
+    Given an app that has not declared surveys
+    Then it reads that surveys are not enabled
+    When it declares surveys, it reads that surveys are enabled
+    And on a device without a secure form view it reads that surveys are not enabled
+    And when it turns surveys off, it reads that surveys are not enabled

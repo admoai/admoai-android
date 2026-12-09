@@ -1,6 +1,7 @@
 package com.admoai.sdk.model.response
 
 import com.admoai.sdk.DecisionTiming
+import com.admoai.sdk.interactive.FormExperience
 import com.admoai.sdk.serialization.AdvertiserOrDefaultSerializer
 import com.admoai.sdk.serialization.ContentListSerializer
 import com.admoai.sdk.serialization.CreativeJourneyOrNullSerializer
@@ -95,4 +96,16 @@ data class Creative(
      */
     @Transient
     internal var decisionTiming: DecisionTiming? = null
+
+    /**
+     * The form this creative opens, whatever its type (Lead Generation or a Preference Collector
+     * survey), or null when it opens none, or one this SDK cannot open (absent, malformed or of an
+     * unknown type). Not serialized and not part of equality: it is read from [interactiveExperience].
+     */
+    val formExperience: FormExperience?
+        get() = when (val experience = interactiveExperience) {
+            is InteractiveExperience.LeadGeneration -> experience.formExperience
+            is InteractiveExperience.Unsupported -> experience.form
+            null -> null
+        }
 }

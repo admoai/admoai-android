@@ -2,7 +2,6 @@ package com.admoai.sdk
 
 import com.admoai.sdk.model.response.Creative
 import com.admoai.sdk.model.response.DecisionResponse
-import com.admoai.sdk.model.response.InteractiveExperience
 import com.admoai.sdk.model.response.TrackingDetail
 import com.admoai.sdk.model.response.matchedPoints
 import com.admoai.sdk.model.response.slides
@@ -178,7 +177,7 @@ internal object DecisionTimingStamp {
             creative.decisionTiming = timing
             // A creative without tracking of its own shares the SDK's default instance: leave that one alone.
             if (creative.tracking.hasFirstPartyUrls()) creative.tracking.decisionTiming = timing
-            (creative.interactiveExperience as? InteractiveExperience.LeadGeneration)?.decisionTiming = timing
+            creative.formExperience?.decisionTiming = timing
         }
     }
 

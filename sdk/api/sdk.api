@@ -9,8 +9,10 @@ public final class com/admoai/sdk/Admoai {
 	public final fun createLeadFormController (Landroid/content/Context;Lcom/admoai/sdk/model/response/Creative;Lcom/admoai/sdk/interactive/LeadFormPresentation;Lcom/admoai/sdk/interactive/LeadFormHost;)Lcom/admoai/sdk/interactive/LeadFormController;
 	public final fun createRequestBuilder ()Lcom/admoai/sdk/model/request/DecisionRequestBuilder;
 	public final fun disableInteractiveExperiences ()V
+	public final fun disablePreferenceCollector ()V
 	public final fun disposeAllLeadForms ()V
 	public final fun enableInteractiveExperiences (Lcom/admoai/sdk/interactive/LeadFormValueProvider;)V
+	public final fun enablePreferenceCollector ()V
 	public final fun fireAssetTap (Lcom/admoai/sdk/model/response/TrackingInfo;)V
 	public final fun fireClick (Lcom/admoai/sdk/model/response/TrackingInfo;Ljava/lang/String;)V
 	public static synthetic fun fireClick$default (Lcom/admoai/sdk/Admoai;Lcom/admoai/sdk/model/response/TrackingInfo;Ljava/lang/String;ILjava/lang/Object;)V
@@ -27,6 +29,7 @@ public final class com/admoai/sdk/Admoai {
 	public final fun getHttpRequestData (Lcom/admoai/sdk/model/request/DecisionRequest;)Lcom/admoai/sdk/network/AdmoaiHttpRequest;
 	public static final fun getInstance ()Lcom/admoai/sdk/Admoai;
 	public final fun getInteractiveExperiencesEnabled ()Z
+	public final fun getPreferenceCollectorEnabled ()Z
 	public final fun getSessionId ()Ljava/lang/String;
 	public final fun getUserConfig ()Lcom/admoai/sdk/config/UserConfig;
 	public static final fun initialize (Lcom/admoai/sdk/config/SDKConfig;)V
@@ -302,6 +305,39 @@ public final class com/admoai/sdk/exception/AdMoaiValidationException : com/admo
 	public synthetic fun <init> (Ljava/lang/String;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun <init> (Ljava/util/List;)V
 	public final fun getErrors ()Ljava/util/List;
+}
+
+public final class com/admoai/sdk/interactive/FormExperience {
+	public static final field $stable I
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Lcom/admoai/sdk/model/response/InteractiveExperience$LeadGeneration;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getExpiresAtEpochMillis ()J
+	public final fun getFormId ()Ljava/lang/String;
+	public final fun getFormInstanceId ()Ljava/lang/String;
+	public final fun getPreparedVersionId ()Ljava/lang/String;
+	public final fun getType-eYSqn-4 ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/admoai/sdk/interactive/FormExperienceType {
+	public static final field Companion Lcom/admoai/sdk/interactive/FormExperienceType$Companion;
+	public static final synthetic fun box-impl (Ljava/lang/String;)Lcom/admoai/sdk/interactive/FormExperienceType;
+	public static fun constructor-impl (Ljava/lang/String;)Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public static fun equals-impl (Ljava/lang/String;Ljava/lang/Object;)Z
+	public static final fun equals-impl0 (Ljava/lang/String;Ljava/lang/String;)Z
+	public final fun getWireName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public static fun hashCode-impl (Ljava/lang/String;)I
+	public fun toString ()Ljava/lang/String;
+	public static fun toString-impl (Ljava/lang/String;)Ljava/lang/String;
+	public final synthetic fun unbox-impl ()Ljava/lang/String;
+}
+
+public final class com/admoai/sdk/interactive/FormExperienceType$Companion {
+	public final fun getLEAD_GENERATION-eYSqn-4 ()Ljava/lang/String;
+	public final fun getPREFERENCE_COLLECTOR-eYSqn-4 ()Ljava/lang/String;
 }
 
 public final class com/admoai/sdk/interactive/LeadFormController {
@@ -901,14 +937,20 @@ public final class com/admoai/sdk/model/request/DistanceBounds$Companion {
 public final class com/admoai/sdk/model/request/InteractiveExperienceCapability {
 	public static final field $stable I
 	public static final field Companion Lcom/admoai/sdk/model/request/InteractiveExperienceCapability$Companion;
-	public fun <init> (ZLjava/util/List;)V
+	public synthetic fun <init> (ZLjava/util/List;)V
+	public fun <init> (ZLjava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (ZLjava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Z
 	public final fun component2 ()Ljava/util/List;
-	public final fun copy (ZLjava/util/List;)Lcom/admoai/sdk/model/request/InteractiveExperienceCapability;
+	public final fun component3 ()Ljava/util/List;
+	public final synthetic fun copy (ZLjava/util/List;)Lcom/admoai/sdk/model/request/InteractiveExperienceCapability;
+	public final fun copy (ZLjava/util/List;Ljava/util/List;)Lcom/admoai/sdk/model/request/InteractiveExperienceCapability;
 	public static synthetic fun copy$default (Lcom/admoai/sdk/model/request/InteractiveExperienceCapability;ZLjava/util/List;ILjava/lang/Object;)Lcom/admoai/sdk/model/request/InteractiveExperienceCapability;
+	public static synthetic fun copy$default (Lcom/admoai/sdk/model/request/InteractiveExperienceCapability;ZLjava/util/List;Ljava/util/List;ILjava/lang/Object;)Lcom/admoai/sdk/model/request/InteractiveExperienceCapability;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAvailableAttributeKeys ()Ljava/util/List;
 	public final fun getSupported ()Z
+	public final fun getSupportedTypes ()Ljava/util/List;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -1335,6 +1377,7 @@ public final class com/admoai/sdk/model/response/Creative {
 	public final fun getAdvertiser ()Lcom/admoai/sdk/model/response/Advertiser;
 	public final fun getContents ()Ljava/util/List;
 	public final fun getDelivery ()Ljava/lang/String;
+	public final fun getFormExperience ()Lcom/admoai/sdk/interactive/FormExperience;
 	public final fun getInteractiveExperience ()Lcom/admoai/sdk/model/response/InteractiveExperience;
 	public final fun getJourney ()Lcom/admoai/sdk/model/response/CreativeJourney;
 	public final fun getMetadata ()Lcom/admoai/sdk/model/response/CreativeMetadata;
