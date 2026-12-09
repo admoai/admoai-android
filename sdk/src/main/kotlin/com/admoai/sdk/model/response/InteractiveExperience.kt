@@ -1,5 +1,6 @@
 package com.admoai.sdk.model.response
 
+import com.admoai.sdk.interactive.FormExperience
 import com.admoai.sdk.interactive.StandardAttributeKey
 
 /**
@@ -34,6 +35,9 @@ sealed class InteractiveExperience {
         @Volatile
         internal var decisionTiming: com.admoai.sdk.DecisionTiming? = null
 
+        /** The general view of this form (see [Creative.formExperience]); it shares this deadline and timing. */
+        internal val formExperience: FormExperience by lazy { FormExperience.of(this) }
+
         override fun equals(other: Any?): Boolean = other is LeadGeneration &&
             formId == other.formId &&
             formInstanceId == other.formInstanceId &&
@@ -60,13 +64,21 @@ sealed class InteractiveExperience {
     }
 
     /**
-     * The creative needs an experience this SDK cannot open (an unknown [type], or a descriptor that
-     * is malformed). Do not render that creative: a tap would lead nowhere.
+     * The creative needs an experience this type cannot open (an unknown [type], or a descriptor that
+     * is malformed). Do not render that creative through this type: a tap would lead nowhere.
+     *
+     * A Preference Collector survey also reads as `Unsupported("preference_collector")` here, so code
+     * written for Lead Generation never meets a case it does not know. Surveys are opened through
+     * [Creative.formExperience] once the app called `Admoai.enablePreferenceCollector()`.
      */
-    class Unsupported internal constructor(val type: String?) : InteractiveExperience() {
-        override fun equals(other: Any?): Boolean = other is Unsupported && type == other.type
+    class Unsupported internal constructor(
+        val type: String?,
+        /** The survey this creative opens, when [type] is a well-formed Preference Collector descriptor. */
+        internal val form: FormExperience? = null
+    ) : InteractiveExperience() {
+        override fun equals(other: Any?): Boolean = other is Unsupported && type == other.type && form == other.form
 
-        override fun hashCode(): Int = type.hashCode()
+        override fun hashCode(): Int = 31 * type.hashCode() + form.hashCode()
 
         override fun toString(): String = "Unsupported(type=$type)"
     }

@@ -1,15 +1,15 @@
 package com.admoai.sdk.interactive
 
 import com.admoai.sdk.model.response.DecisionResponse
-import com.admoai.sdk.model.response.InteractiveExperience
 import java.text.ParseException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Puts each Lead Generation descriptor's deadline on the monotonic clock when the decision response
- * arrives, so a device clock set wrong neither expires a fresh form nor keeps an old one open.
+ * Puts each form descriptor's deadline (Lead Generation and Preference Collector alike) on the
+ * monotonic clock when the decision response arrives, so a device clock set wrong neither expires a
+ * fresh form nor keeps an old one open.
  *
  * The time left is measured on the server's own clock: `expiresAt` minus the response's `Date`
  * header. Without a readable `Date` header it is measured on the device clock at arrival. Either way
@@ -26,7 +26,7 @@ internal object LeadFormDeadlines {
     ) {
         val descriptors = response.data.orEmpty()
             .flatMap { it.creatives }
-            .mapNotNull { it.interactiveExperience as? InteractiveExperience.LeadGeneration }
+            .mapNotNull { it.formExperience }
         if (descriptors.isEmpty()) return
         val arrival = elapsedRealtime() ?: return
         val serverNow = parseHttpDate(dateHeader) ?: deviceNow()

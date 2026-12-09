@@ -1,5 +1,7 @@
 package com.admoai.sdk.serialization
 
+import com.admoai.sdk.interactive.FormExperience
+import com.admoai.sdk.interactive.FormExperienceType
 import com.admoai.sdk.interactive.StandardAttributeKey
 import com.admoai.sdk.model.common.Error
 import com.admoai.sdk.model.common.Warning
@@ -318,12 +320,58 @@ internal fun parseRfc3339ToEpochMillis(s: String): Long? {
 
 /**
  * Decodes a creative's `interactiveExperience`: `null` when absent or JSON null, a Lead Generation
- * experience when the descriptor is complete and safe, and `Unsupported` for everything else. It
+ * experience when the descriptor is complete and safe, and `Unsupported` for everything else (a
+ * Preference Collector survey included, which carries its survey inside when well formed). It
  * never throws, so one bad descriptor never costs the whole response.
  */
 @OptIn(ExperimentalSerializationApi::class)
 internal object InteractiveExperienceSerializer : KSerializer<InteractiveExperience?> {
     private const val LEAD_GENERATION = "lead_generation"
+    private const val PREFERENCE_COLLECTOR = "preference_collector"
+
+    /** The fields every form descriptor needs, whatever its type; null when one is missing or unsafe. */
+    private data class Common(
+        val formId: String,
+        val preparedVersionId: String,
+        val formInstanceId: String,
+        val preparationToken: String,
+        val launchUrl: String,
+        val expiresAtEpochMillis: Long
+    ) {
+        companion object {
+            fun read(obj: JsonObject): Common? {
+                return Common(
+                    formId = obj.nonBlank("formId") ?: return null,
+                    preparedVersionId = obj.nonBlank("preparedVersionId") ?: return null,
+                    formInstanceId = obj.nonBlank("formInstanceId") ?: return null,
+                    preparationToken = obj.nonBlank("preparationToken") ?: return null,
+                    launchUrl = obj.string("launchUrl")?.takeIf { isHttpsUrl(it) } ?: return null,
+                    expiresAtEpochMillis = obj.string("expiresAt")?.let { parseRfc3339ToEpochMillis(it) } ?: return null
+                )
+            }
+        }
+    }
+
+    /**
+     * A Preference Collector descriptor reads as `Unsupported("preference_collector")` (the closed
+     * type gains no case) and carries the survey only when complete and safe. A survey asks the app
+     * for no value, so any prefill key it carries is ignored.
+     */
+    private fun decodePreferenceCollector(obj: JsonObject): InteractiveExperience.Unsupported {
+        val common = Common.read(obj) ?: return InteractiveExperience.Unsupported(PREFERENCE_COLLECTOR)
+        return InteractiveExperience.Unsupported(
+            PREFERENCE_COLLECTOR,
+            FormExperience(
+                type = FormExperienceType.PREFERENCE_COLLECTOR,
+                formId = common.formId,
+                formInstanceId = common.formInstanceId,
+                preparedVersionId = common.preparedVersionId,
+                expiresAtEpochMillis = common.expiresAtEpochMillis,
+                launchUrl = common.launchUrl,
+                preparationToken = common.preparationToken
+            )
+        )
+    }
 
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("InteractiveExperience", PrimitiveKind.STRING).nullable
@@ -349,6 +397,15 @@ internal object InteractiveExperienceSerializer : KSerializer<InteractiveExperie
 
             is InteractiveExperience.Unsupported -> buildJsonObject {
                 value.type?.let { put("type", it) }
+                // A survey encodes whole, so a creative the app stored decodes back to the same survey.
+                value.form?.let { form ->
+                    put("formId", form.formId)
+                    put("preparedVersionId", form.preparedVersionId)
+                    put("formInstanceId", form.formInstanceId)
+                    put("launchUrl", form.launchUrl)
+                    put("preparationToken", form.preparationToken)
+                    put("expiresAt", formatUtc(form.expiresAtEpochMillis))
+                }
             }
         }
         jsonEncoder.encodeJsonElement(obj)
@@ -367,14 +424,11 @@ internal object InteractiveExperienceSerializer : KSerializer<InteractiveExperie
         if (element is JsonNull) return null
         val obj = element as? JsonObject ?: return InteractiveExperience.Unsupported(null)
         val type = obj.string("type")
+        if (type == PREFERENCE_COLLECTOR) return decodePreferenceCollector(obj)
         if (type != LEAD_GENERATION) return InteractiveExperience.Unsupported(type)
         val unsupported = InteractiveExperience.Unsupported(LEAD_GENERATION)
-        val formId = obj.nonBlank("formId") ?: return unsupported
-        val preparedVersionId = obj.nonBlank("preparedVersionId") ?: return unsupported
-        val formInstanceId = obj.nonBlank("formInstanceId") ?: return unsupported
-        val token = obj.nonBlank("preparationToken") ?: return unsupported
-        val launchUrl = obj.string("launchUrl")?.takeIf { isHttpsUrl(it) } ?: return unsupported
-        val expires = obj.string("expiresAt")?.let { parseRfc3339ToEpochMillis(it) } ?: return unsupported
+        val common = Common.read(obj) ?: return unsupported
+        val (formId, preparedVersionId, formInstanceId, token, launchUrl, expires) = common
         val keys = when (val raw = obj["prefillAttributeKeys"]) {
             null, is JsonNull -> emptyList()
 

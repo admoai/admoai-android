@@ -112,19 +112,20 @@ private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitiv
 private fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)?.content?.toDoubleOrNull()
 
 /**
- * The manifest `schemaVersion`s this runner executes. Version 7 only adds `request.interactiveExperience`
- * and version 8 only adds `expect.creative.interactiveExperience` (both executed below); every version-6
- * scenario is unchanged, so a runner that executes 8 executes 7 and 6.
+ * The manifest `schemaVersion`s this runner executes. Version 7 only adds `request.interactiveExperience`,
+ * version 8 only adds `expect.creative.interactiveExperience` and version 10 only adds
+ * `request.interactiveExperience.supportedTypes` (all executed below); every version-6 scenario is
+ * unchanged, so a runner that executes 10 executes every earlier one.
  */
-internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9)
+internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10)
 
 /** Refuses a manifest `schemaVersion` this runner does not execute. */
 internal fun checkSchemaVersion(schemaVersion: Int?) {
     check(schemaVersion in SUPPORTED_SCHEMA_VERSIONS) {
         "e2e-scenarios.json is schemaVersion $schemaVersion; this runner knows schemaVersions " +
             "${SUPPORTED_SCHEMA_VERSIONS.sorted()} (7 only adds request.interactiveExperience, 8 only adds " +
-            "expect.creative.interactiveExperience and 9 only adds latencyPair, so a runner that executes 9 " +
-            "executes 8, 7 and 6); " +
+            "expect.creative.interactiveExperience, 9 only adds latencyPair and 10 only adds " +
+            "request.interactiveExperience.supportedTypes, so a runner that executes 10 executes 9, 8, 7 and 6); " +
             "fixtureScenarios and their slideTracking run as unit tests in " +
             "FixtureScenariosTest, and a runner must refuse a schemaVersion it does not execute"
     }
@@ -403,7 +404,10 @@ internal val EXECUTED_REQUEST_KEYS = setOf(
 
 internal val EXECUTED_CUSTOM_ENTRY_KEYS = setOf("key", "value")
 internal val EXECUTED_DEVICE_KEYS = setOf("carrier", "category")
-internal val EXECUTED_INTERACTIVE_EXPERIENCE_KEYS = setOf("supported", "availableAttributeKeys")
+internal val EXECUTED_INTERACTIVE_EXPERIENCE_KEYS = setOf("supported", "availableAttributeKeys", "supportedTypes")
+
+/** The experience types a manifest may declare (closed list, schemaVersion 10), in the order the SDK sends them. */
+internal val DECLARABLE_EXPERIENCE_TYPES = listOf("lead_generation", "preference_collector")
 
 /** What the SDK's own wire encoding does with a request (same settings as the SDK's API service). */
 private val wireJson = Json {
@@ -445,10 +449,23 @@ internal fun applyInteractiveExperience(id: String, element: JsonElement?) {
         )
         key!!
     }.toSet()
-    // Not declaring support: the app never calls enableInteractiveExperiences.
-    if (supported!!.booleanOrNull == false) return
+    val types = declaredTypes(id, ie)
+    expect(
+        keys.isEmpty() || "lead_generation" in types,
+        "$id request.interactiveExperience.availableAttributeKeys needs lead_generation among supportedTypes"
+    )
+    // Not declaring support: the app never calls enableInteractiveExperiences nor enablePreferenceCollector.
+    if (supported!!.booleanOrNull == false) {
+        expect(
+            ie["supportedTypes"] == null,
+            "$id request.interactiveExperience.supportedTypes needs supported: true"
+        )
+        return
+    }
     val sdk = Admoai.getInstance()
     sdk.secureFormSurfaceAvailable = { true }
+    if ("preference_collector" in types) sdk.enablePreferenceCollector()
+    if ("lead_generation" !in types) return
     sdk.enableInteractiveExperiences(object : LeadFormValueProvider {
         override fun availableKeys(): Set<StandardAttributeKey> = keys
 
@@ -462,7 +479,32 @@ internal fun applyInteractiveExperience(id: String, element: JsonElement?) {
 internal fun resetInteractiveExperience() {
     val sdk = Admoai.getInstance()
     sdk.disableInteractiveExperiences()
+    sdk.disablePreferenceCollector()
     sdk.secureFormSurfaceAvailable = SecureFormSurface::isAvailable
+}
+
+/**
+ * The experience types `request.interactiveExperience` declares: `supportedTypes` when present (a
+ * non-empty array of distinct names from [DECLARABLE_EXPERIENCE_TYPES], schemaVersion 10), otherwise
+ * Lead Generation only, which is what an absent list means to the engine.
+ */
+internal fun declaredTypes(id: String, ie: JsonObject): Set<String> {
+    val raw = ie["supportedTypes"] ?: return setOf("lead_generation")
+    val list = raw as? JsonArray
+    expect(
+        list != null && list.isNotEmpty(),
+        "$id request.interactiveExperience.supportedTypes must be a non-empty array"
+    )
+    val names = list!!.mapIndexed { index, el ->
+        val name = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
+        expect(
+            name in DECLARABLE_EXPERIENCE_TYPES,
+            "$id request.interactiveExperience.supportedTypes[$index] must be one of $DECLARABLE_EXPERIENCE_TYPES"
+        )
+        name!!
+    }
+    expect(names.toSet().size == names.size, "$id request.interactiveExperience.supportedTypes must be distinct")
+    return names.toSet()
 }
 
 /**
@@ -483,9 +525,17 @@ internal fun expectInteractiveExperienceOnWire(id: String, element: JsonElement?
     val wanted = element["availableAttributeKeys"]!!.jsonArray
         .map { (it as JsonPrimitive).content }.toSet()
     val expected = StandardAttributeKey.entries.map { it.wireName }.filter { it in wanted }
-    val want = JsonObject(
-        mapOf("supported" to JsonPrimitive(true), "availableAttributeKeys" to JsonArray(expected.map(::JsonPrimitive)))
+    // Lead Generation alone is sent with no supportedTypes (absent means lead forms only, byte for
+    // byte what earlier SDKs sent); once surveys are declared every declared type is listed.
+    val types = declaredTypes(id, element)
+    val fields = mutableMapOf<String, JsonElement>(
+        "supported" to JsonPrimitive(true),
+        "availableAttributeKeys" to JsonArray(expected.map(::JsonPrimitive))
     )
+    if ("preference_collector" in types) {
+        fields["supportedTypes"] = JsonArray(DECLARABLE_EXPERIENCE_TYPES.filter { it in types }.map(::JsonPrimitive))
+    }
+    val want = JsonObject(fields)
     expect(actual == want, "$id: the request body carries interactiveExperience $want (got $actual)")
 }
 

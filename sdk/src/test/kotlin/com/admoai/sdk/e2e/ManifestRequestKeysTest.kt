@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -354,18 +355,82 @@ class ManifestRequestKeysTest {
     }
 
     @Test
-    fun `schemaVersion 6, 7, 8 and 9 are accepted, 10 and an absent one are refused`() {
-        checkSchemaVersion(6)
-        checkSchemaVersion(7)
-        checkSchemaVersion(8)
-        checkSchemaVersion(9)
-        for (bad in listOf(5, 10, null)) {
+    fun `schemaVersion 6 to 10 are accepted, 11 and an absent one are refused`() {
+        for (good in 6..10) checkSchemaVersion(good)
+        for (bad in listOf(5, 11, null)) {
             try {
                 checkSchemaVersion(bad)
                 throw AssertionError("schemaVersion $bad must be refused")
             } catch (e: IllegalStateException) {
                 assertTrue(e.message, e.message.orEmpty().contains("schemaVersion $bad"))
             }
+        }
+    }
+
+    private fun declares(id: String, ie: JsonElement): JsonObject? {
+        initOn20251101()
+        val b = builder()
+        applyInteractiveExperience(id, ie)
+        expectInteractiveExperienceOnWire(id, ie, b)
+        return ieWire(b)
+    }
+
+    @Test
+    fun `supportedTypes preference_collector alone declares surveys through the SDK and sends no lead key`() {
+        val ie = parse(
+            """{"supported":true,"availableAttributeKeys":[],"supportedTypes":["preference_collector"]}"""
+        )
+        try {
+            assertEquals(ie, declares("IE8", ie))
+            assertTrue(Admoai.getInstance().preferenceCollectorEnabled)
+            assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
+        } finally {
+            resetInteractiveExperience()
+        }
+    }
+
+    @Test
+    fun `supportedTypes with both types opts in to both and lists them in the SDK's order`() {
+        val ie = parse(
+            """{"supported":true,"availableAttributeKeys":["fullName","email","phone"],""" +
+                """"supportedTypes":["preference_collector","lead_generation"]}"""
+        )
+        try {
+            val sent = declares("IE12", ie)!!
+            assertEquals(parse("""["lead_generation","preference_collector"]"""), sent["supportedTypes"])
+            assertEquals(parse("""["fullName","email","phone"]"""), sent["availableAttributeKeys"])
+        } finally {
+            resetInteractiveExperience()
+        }
+    }
+
+    @Test
+    fun `supportedTypes lead_generation alone sends today's declaration, which means the same`() {
+        val ie = parse(
+            """{"supported":true,"availableAttributeKeys":["email"],"supportedTypes":["lead_generation"]}"""
+        )
+        try {
+            val sent = declares("IE11", ie)!!
+            assertNull(sent["supportedTypes"])
+            assertFalse(Admoai.getInstance().preferenceCollectorEnabled)
+        } finally {
+            resetInteractiveExperience()
+        }
+    }
+
+    @Test
+    fun `a malformed supportedTypes is refused`() {
+        val bad = listOf(
+            """{"supported":true,"availableAttributeKeys":[],"supportedTypes":[]}""",
+            """{"supported":true,"availableAttributeKeys":[],"supportedTypes":["quiz_v9"]}""",
+            """{"supported":true,"availableAttributeKeys":[],""" +
+                """"supportedTypes":["preference_collector","preference_collector"]}""",
+            """{"supported":true,"availableAttributeKeys":["email"],"supportedTypes":["preference_collector"]}""",
+            """{"supported":false,"availableAttributeKeys":[],"supportedTypes":["preference_collector"]}"""
+        )
+        for (raw in bad) {
+            assertRunnerRefuses("supportedTypes") { applyInteractiveExperience("X19", parse(raw)) }
+            resetInteractiveExperience()
         }
     }
 }
