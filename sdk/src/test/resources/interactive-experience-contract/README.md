@@ -1,5 +1,6 @@
 Verbatim copies of admoai/adhub `shared/interactiveexperience/contract/fixtures/decision/`
-(contract pack, admoai/adhub#7127, commit 5566d97e2).
+(contract pack, admoai/adhub#7127, commit 5566d97e2). `decision/request-types-survey-only.json` comes from
+the Preference Collector declaration (admoai/adhub#8195, commit 68e326cc6); re-copy it from main once that PR merges.
 Never edit by hand; re-copy when the pack changes.
 
 `bridge/` is a verbatim copy of admoai/adhub main `shared/interactiveexperience/contract/fixtures/bridge/`

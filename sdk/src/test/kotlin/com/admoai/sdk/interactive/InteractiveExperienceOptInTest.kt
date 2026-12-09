@@ -276,9 +276,6 @@ class InteractiveExperienceOptInTest {
         assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
     }
 
-    private val surveyOnly =
-        """{"supported":true,"availableAttributeKeys":[],"supportedTypes":["preference_collector"]}"""
-
     @Test
     fun `an app that opted in to Lead Generation only sends what earlier SDK versions sent`() {
         Admoai.getInstance().enableInteractiveExperiences(
@@ -291,7 +288,8 @@ class InteractiveExperienceOptInTest {
     @Test
     fun `an app that declares surveys only asks for surveys and no attribute key`() {
         Admoai.getInstance().enablePreferenceCollector()
-        assertEquals(json.parseToJsonElement(surveyOnly), declared())
+        // The declaration of the contract's own survey-only request (engine G1).
+        assertEquals(fixture("request-types-survey-only.json")["interactiveExperience"], declared())
     }
 
     @Test
