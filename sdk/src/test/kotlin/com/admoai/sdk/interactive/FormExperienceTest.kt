@@ -649,6 +649,53 @@ class FormExperienceTest {
     }
 
     @Test
+    fun `a survey the app dropped is not kept alive by its deadline watch`() {
+        val listeners = mutableListOf<(Boolean) -> Unit>()
+        val app = object : LeadFormForeground {
+            override var isForeground = true
+
+            override fun observe(listener: (Boolean) -> Unit): () -> Unit {
+                listeners += listener
+                return { listeners -= listener }
+            }
+        }
+        val dropped = droppedSurvey(app)
+        assertEquals("the deadline watch is armed and listening", 1, listeners.size)
+        repeat(50) {
+            if (dropped.get() == null) return@repeat
+            System.gc()
+            Thread.sleep(10)
+        }
+        assertNull("the timer and the foreground listener hold the survey weakly", dropped.get())
+        listeners.toList().forEach { it(true) }
+        assertTrue("a listener whose survey is gone unsubscribes itself", listeners.isEmpty())
+        scheduler.advance(2 * expiry)
+    }
+
+    /** A survey created and dropped by the app: no strong reference to it survives this call. */
+    private fun droppedSurvey(app: LeadFormForeground) = java.lang.ref.WeakReference(
+        LeadFormController(
+            descriptor = FormExperience(
+                type = FormExperienceType.PREFERENCE_COLLECTOR,
+                formId = "form_01KG000000000000000000F101",
+                formInstanceId = LeadFormFixtures.instanceId,
+                preparedVersionId = "form_version_01KG000000000000000000V101",
+                expiresAtEpochMillis = expiry,
+                launchUrl = LeadFormFixtures.LAUNCH_URL,
+                preparationToken = LeadFormFixtures.TOKEN
+            ),
+            presentation = LeadFormPresentation.FULL_SCREEN,
+            host = noHost,
+            transportFactory = { transport },
+            clock = { clockNow },
+            channel = LeadFormFixtures.channel,
+            valueProvider = null,
+            scheduler = scheduler,
+            foreground = app
+        )
+    )
+
+    @Test
     fun `a survey page that cannot load for now can be retried in the same view`() {
         val c = surveyController()
         c.open()
