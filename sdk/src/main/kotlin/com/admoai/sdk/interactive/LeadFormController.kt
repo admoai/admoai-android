@@ -860,6 +860,9 @@ class LeadFormController internal constructor(
     }
 
     private fun onActivated(payload: JsonObject) {
+        // Every accepted `activated` replaces the survey step table (the page resends its steps right
+        // after it), even one that changes no state; `fired` is kept, so a step still fires once per instance.
+        stepUrls.clear()
         val s = mutableState.value
         // The page's own recovery after an activation failure it reported is followed, never dropped.
         val recovering = s is LeadFormState.Failed && s.retryable && activateSent && !reloadOnRetry
@@ -878,7 +881,6 @@ class LeadFormController internal constructor(
             val item = it.jsonObject
             item.string("name") to item.string("url")
         }
-        stepUrls.clear()
         // A survey exchanges no prefill: it is ready to show as soon as it is activated.
         if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) onPrefillApplied() else startPrefill()
     }
