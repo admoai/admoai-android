@@ -3638,126 +3638,34 @@ And in `showAd`, route on the general descriptor first:
          }
 ```
 
-Everything else in the Quick start (the full-screen Activity, the inline Compose card, closing,
-links) works for surveys unchanged. A survey on its own, full screen over your Activity's content:
+With these three changes, the Quick start's form screens open surveys unchanged: 4a's
+`bindFullScreenLeadCreative` and `LeadFormActivity` (full screen), or 4b's inline card. Use them as
+they are rather than a screen of your own: they already keep the form across a rotation and close
+it when the screen goes for good, report the form hidden in `onStop`, offer Try again (`retry()`)
+after a failure that allows it, and never open a closed form again from the same creative
+(`LeadForms` remembers each creative it opened).
+
+What is survey-specific is the receipt. Read it from the state, for example to log it:
 
 ```kotlin
 package com.example.surveys
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.admoai.sdk.Admoai
+import com.admoai.sdk.interactive.FormExperienceType
 import com.admoai.sdk.interactive.LeadFormController
-import com.admoai.sdk.interactive.LeadFormHost
-import com.admoai.sdk.interactive.LeadFormLinkPurpose
-import com.admoai.sdk.interactive.LeadFormPresentation
 import com.admoai.sdk.interactive.LeadFormState
-import com.admoai.sdk.model.response.Creative
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/** Opens one served survey full screen over [activity]'s content. It closes itself on every path. */
-class SurveyScreen(private val activity: ComponentActivity, private val creative: Creative) : LeadFormHost {
-    private var controller: LeadFormController? = null
-    private var overlay: FrameLayout? = null
-    private var watching: Job? = null
-    private var clicked = false
-    private val back = object : OnBackPressedCallback(true) {
-        // The survey goes back one step; on its first step and on its confirmation it asks to close.
-        override fun handleOnBackPressed() {
-            if (controller?.handleBack() != true) close()
-        }
-    }
-
-    /** The viewer's tap. False means the survey will not open: remove the ad, and no click is fired. */
-    fun tap(): Boolean {
-        val c = controller
-            ?: Admoai.getInstance().createFormController(activity, creative, LeadFormPresentation.FULL_SCREEN, this)
-            ?: return false // never shown: see step 2
-        controller = c
-        c.open()
-        if (ended(c.state.value)) {
-            close()
-            return false
-        }
-        if (!clicked) {
-            clicked = true
-            Admoai.getInstance().fireClick(creative.tracking)
-        }
-        if (overlay == null) show(c)
-        return true
-    }
-
-    private fun show(c: LeadFormController) {
-        val loading = Button(activity).apply {
-            text = "Close" // your loading UI, with its own Close, until the survey is visible
-            setOnClickListener { close() }
-        }
-        val frame = FrameLayout(activity).apply {
-            addView(c.view(), FrameLayout.LayoutParams(MATCH, MATCH))
-            addView(loading, FrameLayout.LayoutParams(WRAP, WRAP, android.view.Gravity.CENTER))
-        }
-        activity.addContentView(frame, ViewGroup.LayoutParams(MATCH, MATCH))
-        overlay = frame
-        activity.onBackPressedDispatcher.addCallback(activity, back)
-        c.setVisible(true)
-        watching = activity.lifecycleScope.launch {
-            c.state.collect { state ->
-                loading.visibility = if (state is LeadFormState.Visible || state is LeadFormState.Submitting ||
-                    state is LeadFormState.Submitted
-                ) {
-                    android.view.View.GONE
-                } else {
-                    android.view.View.VISIBLE
-                }
-                if (state is LeadFormState.Submitted) Log.d("Survey", "response ${state.responseId}")
-                if (ended(state)) close()
-            }
-        }
-    }
-
-    private fun ended(state: LeadFormState): Boolean = when (state) {
-        LeadFormState.Expired, LeadFormState.Disposed -> true
-        is LeadFormState.Failed -> !state.retryable
-        else -> false
-    }
-
-    /** Removes the survey and frees its WebView. Remove the ad too: its survey is gone. */
-    fun close() {
-        val c = controller ?: return
-        if (c.state.value == LeadFormState.Submitting) return // never while the answers are being sent
-        controller = null
-        watching?.cancel()
-        back.remove()
-        c.setVisible(false)
-        (overlay?.parent as? ViewGroup)?.removeView(overlay)
-        overlay = null
-        c.dispose()
-    }
-
-    // The survey's close button, or after its confirmation.
-    override fun onRequestClose(controller: LeadFormController) = close()
-
-    // The privacy policy, or the advertiser's website from the confirmation: open it as given.
-    override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) {
-        try {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (_: ActivityNotFoundException) {
-            // No browser on the device: nothing opens, and the survey stays as it was.
-        }
-    }
-
-    private companion object {
-        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+/** Logs a survey's receipt once its response was accepted, while [screen] lives. */
+fun logSurveyReceipt(screen: LifecycleOwner, controller: LeadFormController) {
+    if (controller.formType != FormExperienceType.PREFERENCE_COLLECTOR) return
+    screen.lifecycleScope.launch {
+        val submitted = controller.state.filterIsInstance<LeadFormState.Submitted>().first()
+        Log.d("Survey", "response ${submitted.responseId}") // response_…; never fire an event for it
     }
 }
 ```
