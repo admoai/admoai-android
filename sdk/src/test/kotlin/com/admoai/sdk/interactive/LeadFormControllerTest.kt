@@ -100,7 +100,7 @@ class LeadFormControllerTest {
         presentation: LeadFormPresentation = LeadFormPresentation.FULL_SCREEN,
         on: FakeTransport = transport
     ) = LeadFormController(
-        descriptor = descriptor(),
+        descriptor = descriptor().formExperience,
         presentation = presentation,
         host = host,
         transportFactory = {
@@ -509,7 +509,7 @@ class LeadFormControllerTest {
         // Expired before anything loaded: nothing is loaded, nothing is sent.
         val fresh =
             LeadFormController(
-                descriptor(),
+                descriptor().formExperience,
                 LeadFormPresentation.INLINE,
                 host,
                 { FakeTransport() },
@@ -1099,7 +1099,7 @@ class LeadFormControllerTest {
     fun `a form view that cannot be created ends the form without crashing the app`() {
         val blank = mockk<View>(relaxed = true)
         val c = LeadFormController(
-            descriptor = descriptor(),
+            descriptor = descriptor().formExperience,
             presentation = LeadFormPresentation.INLINE,
             host = host,
             transportFactory = { throw RuntimeException("WebView provider missing") },
@@ -1144,7 +1144,7 @@ class LeadFormControllerTest {
         val d = descriptor(expires = 1_000_000L).also { it.deadlineElapsedRealtimeMillis = 50_000L }
         now = 5_000_000L // the device clock is far past expiresAt
         val c = LeadFormController(
-            descriptor = d,
+            descriptor = d.formExperience,
             presentation = LeadFormPresentation.INLINE,
             host = host,
             transportFactory = { transport },
@@ -1290,7 +1290,7 @@ class LeadFormControllerTest {
     fun `a deadline does not run while the app is in the background`() {
         val fg = FakeForeground()
         val c = LeadFormController(
-            descriptor = descriptor(),
+            descriptor = descriptor().formExperience,
             presentation = LeadFormPresentation.FULL_SCREEN,
             host = host,
             transportFactory = { transport },
@@ -1389,7 +1389,7 @@ class LeadFormControllerTest {
         }
         var gaveUp = 0
         val c = LeadFormController(
-            descriptor = descriptor(),
+            descriptor = descriptor().formExperience,
             presentation = LeadFormPresentation.FULL_SCREEN,
             host = host,
             transportFactory = { failing },
@@ -1458,7 +1458,7 @@ class LeadFormControllerTest {
     fun `a form view created off the main thread ends only that form`() {
         var marked = 0
         val c = LeadFormController(
-            descriptor = descriptor(),
+            descriptor = descriptor().formExperience,
             presentation = LeadFormPresentation.INLINE,
             host = host,
             transportFactory = { throw IllegalStateException("WebView must be created on the main thread") },

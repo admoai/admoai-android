@@ -4,7 +4,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import com.admoai.sdk.DecisionTiming
-import com.admoai.sdk.model.response.InteractiveExperience
 import com.admoai.sdk.monotonicNanos as defaultMonotonicNanos
 import java.net.URLEncoder
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,8 +89,9 @@ internal object MainLooperScheduler : LeadFormScheduler {
 }
 
 /**
- * Prepares and opens one Lead Generation form. Create one per served creative with
- * [com.admoai.sdk.Admoai.createLeadFormController].
+ * Prepares and opens one form: a Lead Generation form or a Preference Collector survey ([formType]).
+ * Create one per served creative with [com.admoai.sdk.Admoai.createFormController] (any form type the
+ * app declared) or [com.admoai.sdk.Admoai.createLeadFormController] (Lead Generation only).
  *
  * The app still renders the creative, fires its impression and its single click. The controller
  * never fires a click, never fetches another ad and never shows a stale form.
@@ -114,7 +114,7 @@ internal object MainLooperScheduler : LeadFormScheduler {
  * main thread too.
  */
 class LeadFormController internal constructor(
-    private val descriptor: InteractiveExperience.LeadGeneration,
+    private val descriptor: FormExperience,
     /** How the app shows the form; told to the form so it draws its own close button only full screen. */
     val presentation: LeadFormPresentation,
     host: LeadFormHost,
@@ -122,7 +122,8 @@ class LeadFormController internal constructor(
     private val clock: () -> Long = System::currentTimeMillis,
     private val channel: String = newChannel(),
     private val log: (String) -> Unit = {},
-    private val valueProvider: LeadFormValueProvider,
+    /** The app's Lead Generation values; null for a form that asks the app for none (a survey). */
+    private val valueProvider: LeadFormValueProvider?,
     private val fireTracking: (String) -> Unit = {},
     private val scheduler: LeadFormScheduler,
     private val registry: LeadFormRegistry? = null,
@@ -145,7 +146,7 @@ class LeadFormController internal constructor(
     private var host: LeadFormHost? = host
     private var transportFactory: (() -> BridgeTransport)? = transportFactory
 
-    private var session = BridgeSession(descriptor.formInstanceId, channel)
+    private var session = BridgeSession(descriptor.formInstanceId, channel, descriptor.type)
     private val mutableState = MutableStateFlow<LeadFormState>(LeadFormState.Idle)
     private var transport: BridgeTransport? = null
     private var surfaceUnavailable = false
@@ -237,6 +238,9 @@ class LeadFormController internal constructor(
 
     /** The form instance this controller drives, as the decision response named it. */
     val formInstanceId: String = descriptor.formInstanceId
+
+    /** What kind of form this controller opens. */
+    val formType: FormExperienceType = descriptor.type
 
     /**
      * The view that shows the form: the same view for the controller's whole life, also across a
@@ -442,7 +446,7 @@ class LeadFormController internal constructor(
 
     /**
      * The deadline is judged on the monotonic clock when the response carried the server's time
-     * (see [InteractiveExperience.LeadGeneration.deadlineElapsedRealtimeMillis]), so a device clock
+     * (see [FormExperience.deadlineElapsedRealtimeMillis]), so a device clock
      * set wrong neither expires a fresh form nor keeps an old one; otherwise on the device clock.
      */
     private fun expired(): Boolean {
@@ -543,7 +547,7 @@ class LeadFormController internal constructor(
         val t = transport ?: return
         reloadOnRetry = false
         // A fresh page: a fresh bridge session, and nothing of the previous page's handshake counts.
-        session = BridgeSession(descriptor.formInstanceId, channel)
+        session = BridgeSession(descriptor.formInstanceId, channel, descriptor.type)
         bridgeReadyCount = 0
         activateSent = false
         activatedReceived = false
@@ -858,7 +862,8 @@ class LeadFormController internal constructor(
             val item = it.jsonObject
             item.string("name") to item.string("url")
         }
-        startPrefill()
+        // A survey exchanges no prefill: it is ready to show as soon as it is activated.
+        if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) onPrefillApplied() else startPrefill()
     }
 
     /** Asks the app for the requested values, at most once per activation, within the contract's time. */
@@ -871,14 +876,16 @@ class LeadFormController internal constructor(
             dispose()
             return
         }
-        if (requested.isEmpty()) {
+        // A form that asks the app for no value (a survey) answers the handshake with no value.
+        val provider = valueProvider
+        if (requested.isEmpty() || provider == null) {
             finishPrefill(id, null)
             return
         }
         lookupDeadline = clock() + contract.prefillLookupTimeoutMs
         cancelLookupTimer = scheduler.postDelayed(contract.prefillLookupTimeoutMs) { finishPrefill(id, null) }
         try {
-            valueProvider.lookUpValues(requested) { values ->
+            provider.lookUpValues(requested) { values ->
                 // Copy on the caller's thread, inside a guard: the app's map may change later or throw
                 // when read (a Java caller may even pass null); nothing it hands over is read on the main thread.
                 val copy: Map<StandardAttributeKey, String>? = try {
@@ -1006,7 +1013,9 @@ class LeadFormController internal constructor(
     private fun onSubmitted(payload: JsonObject) {
         if (!isVisibleState()) return
         submittedReceived = true
-        mutableState.value = LeadFormState.Submitted(payload.string("leadId"), payload.string("submittedAt"))
+        // The session already refused a receipt of the other form type: a survey's is its responseId.
+        val receipt = if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) "responseId" else "leadId"
+        mutableState.value = LeadFormState.Submitted(payload.string(receipt), payload.string("submittedAt"))
     }
 
     private fun onExternalUrl(payload: JsonObject) {

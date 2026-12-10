@@ -548,7 +548,7 @@ class DecisionTimingTest {
         val descriptor = LeadFormFixtures.descriptor()
         if (stamped) descriptor.decisionTiming = timing
         return LeadFormController(
-            descriptor = descriptor,
+            descriptor = descriptor.formExperience,
             presentation = LeadFormPresentation.FULL_SCREEN,
             host = Host(),
             transportFactory = { formTransport },
@@ -648,7 +648,7 @@ class DecisionTimingTest {
         }
         val descriptor = LeadFormFixtures.descriptor().also { it.decisionTiming = timing }
         val c = LeadFormController(
-            descriptor = descriptor,
+            descriptor = descriptor.formExperience,
             presentation = LeadFormPresentation.FULL_SCREEN,
             host = Host(),
             transportFactory = { formTransport },

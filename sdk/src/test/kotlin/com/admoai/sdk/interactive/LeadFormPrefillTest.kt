@@ -46,7 +46,7 @@ class LeadFormPrefillTest {
     }
 
     private fun controller(valueProvider: LeadFormValueProvider) = LeadFormController(
-        descriptor = LeadFormFixtures.descriptor(),
+        descriptor = LeadFormFixtures.descriptor().formExperience,
         presentation = LeadFormPresentation.FULL_SCREEN,
         host = host,
         transportFactory = { transport },

@@ -18,6 +18,12 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
 
     private var generation = 0L
 
+    /** Advanced by every survey opt-out, so a survey admitted before it never registers after it. */
+    private var surveyGeneration = 0L
+
+    /** The survey generation a survey admitted now belongs to. */
+    fun currentSurveyGeneration(): Long = synchronized(controllers) { surveyGeneration }
+
     /** The generation a controller created now belongs to. */
     fun currentGeneration(): Long = synchronized(controllers) { generation }
 
@@ -33,15 +39,18 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
     }
 
     /**
-     * Keeps [controller] and returns true only when it was created under the current [generation];
-     * otherwise returns false and keeps nothing: the caller disposes it.
+     * Keeps [controller] and returns true only when it was created under the current [generation]
+     * and, for a survey, the current [surveyGeneration]; otherwise returns false and keeps nothing:
+     * the caller disposes it.
      */
-    fun register(controller: LeadFormController, generation: Long): Boolean = synchronized(controllers) {
-        if (generation != this.generation) return@synchronized false
-        controllers.removeAll { it.get().let { c -> c == null || c.isDisposed } }
-        controllers += WeakReference(controller)
-        true
-    }
+    fun register(controller: LeadFormController, generation: Long, surveyGeneration: Long? = null): Boolean =
+        synchronized(controllers) {
+            if (generation != this.generation) return@synchronized false
+            if (surveyGeneration != null && surveyGeneration != this.surveyGeneration) return@synchronized false
+            controllers.removeAll { it.get().let { c -> c == null || c.isDisposed } }
+            controllers += WeakReference(controller)
+            true
+        }
 
     /** True when [controller] may load now: fewer hidden loaded forms than the contract allows. */
     fun mayPrepare(controller: LeadFormController): Boolean {
@@ -68,6 +77,22 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
     fun placeFreed() {
         val next = live().filter { it.isWaitingToPrepare }.minByOrNull { it.waitingSince } ?: return
         next.resumeWaitingPrepare()
+    }
+
+    /**
+     * Turns surveys off in one step under the lock: advances the survey generation and detaches every
+     * live Preference Collector controller, for the caller to dispose on the main thread. A survey
+     * admitted before this call can no longer register (see [register]); Lead Generation controllers
+     * and their generation are untouched.
+     */
+    fun detachSurveys(): List<LeadFormController> = synchronized(controllers) {
+        surveyGeneration++
+        val detached = controllers.mapNotNull { it.get() }.filter {
+            it.formType ==
+                FormExperienceType.PREFERENCE_COLLECTOR
+        }
+        controllers.removeAll { ref -> ref.get().let { it == null || it in detached } }
+        detached
     }
 
     /** Forgets every controller without disposing them. */
