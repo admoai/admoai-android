@@ -170,6 +170,12 @@ Feature: An app reads and opens the form a creative carries, Lead Generation or 
     When the page sends a different URL for the same step
     Then the step reached is reported with the first URL
 
+  @PC-BR-246
+  Scenario: a new activation replaces the step URLs of steps not yet reached
+    Given a visible survey whose page sent a step URL for a step not yet reached
+    When the page activates again and sends a different URL for that step
+    Then reaching the step reports the URL sent after the new activation
+
   @PC-BR-143
   Scenario: an expired survey preparation never opens and releases its view
     Given a survey prepared before its preparation expired

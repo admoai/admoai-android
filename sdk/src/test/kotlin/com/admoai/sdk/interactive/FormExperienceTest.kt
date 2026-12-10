@@ -531,6 +531,19 @@ class FormExperienceTest {
     }
 
     @Test
+    fun `a new activation replaces the step URLs of steps not yet reached`() {
+        val c = surveyController()
+        visibleSurvey(c)
+        transport.say(stepEvent(stepUrl(1)))
+        // A second activated while the survey is visible changes no state, but replaces the step table.
+        transport.page("activated-preference-collector")
+        assertEquals(LeadFormState.Visible, c.state.value)
+        transport.say(stepEvent(stepUrl(7)))
+        transport.say(reached(firstStep))
+        assertEquals(listOf(stepUrl(7)), firedUrls)
+    }
+
+    @Test
     fun `an expired survey preparation never opens and releases its view`() {
         val c = surveyController()
         c.prepare()
