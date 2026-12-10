@@ -19,6 +19,7 @@ import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.exception.AdMoaiConfigurationException
 import com.admoai.sdk.exception.AdMoaiValidationException
 import com.admoai.sdk.expectationFailure
+import com.admoai.sdk.interactive.FormExperienceType
 import com.admoai.sdk.interactive.LeadFormValueProvider
 import com.admoai.sdk.interactive.LeadFormValues
 import com.admoai.sdk.interactive.SecureFormSurface
@@ -113,11 +114,12 @@ private fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)
 
 /**
  * The manifest `schemaVersion`s this runner executes. Version 7 only adds `request.interactiveExperience`,
- * version 8 only adds `expect.creative.interactiveExperience` and version 10 only adds
- * `request.interactiveExperience.supportedTypes` (all executed below); every version-6 scenario is
- * unchanged, so a runner that executes 10 executes every earlier one.
+ * version 8 only adds `expect.creative.interactiveExperience`, version 10 only adds
+ * `request.interactiveExperience.supportedTypes` and version 11 only adds the `preference_collector`
+ * descriptor type (all executed below); every version-6 scenario is unchanged, so a runner that executes
+ * 11 executes every earlier one.
  */
-internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10)
+internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11)
 
 /** Refuses a manifest `schemaVersion` this runner does not execute. */
 internal fun checkSchemaVersion(schemaVersion: Int?) {
@@ -125,7 +127,8 @@ internal fun checkSchemaVersion(schemaVersion: Int?) {
         "e2e-scenarios.json is schemaVersion $schemaVersion; this runner knows schemaVersions " +
             "${SUPPORTED_SCHEMA_VERSIONS.sorted()} (7 only adds request.interactiveExperience, 8 only adds " +
             "expect.creative.interactiveExperience, 9 only adds latencyPair and 10 only adds " +
-            "request.interactiveExperience.supportedTypes, so a runner that executes 10 executes 9, 8, 7 and 6); " +
+            "request.interactiveExperience.supportedTypes and 11 only adds the preference_collector descriptor type, " +
+            "so a runner that executes 11 executes 10, 9, 8, 7 and 6); " +
             "fixtureScenarios and their slideTracking run as unit tests in " +
             "FixtureScenariosTest, and a runner must refuse a schemaVersion it does not execute"
     }
@@ -1018,9 +1021,11 @@ internal fun refuseUnknownKeys(where: String, keys: Set<String>, executed: Set<S
 private val ULID_BODY = "[0-9A-HJKMNP-TV-Z]{26}"
 
 /**
- * `expect.creative.interactiveExperience` (schemaVersion 8), read decoded through the SDK, never raw JSON.
- * `false` means the creative carries no descriptor; an object names the `type` and the ordered
- * `prefillAttributeKeys`, and the rest of the descriptor must be well-formed.
+ * `expect.creative.interactiveExperience` (schemaVersion 8; 11 adds `preference_collector`), read decoded
+ * through the SDK, never raw JSON. `false` means the creative carries no descriptor. An object names the
+ * `type`: a `lead_generation` one also names the ordered `prefillAttributeKeys`; a `preference_collector`
+ * one names nothing else, and the survey must expose no prefill keys. Either way the form the creative
+ * opens ([Creative.formExperience]) must be well-formed.
  */
 internal fun checkInteractiveExperience(want: JsonElement, creative: Creative, receivedAtMillis: Long) {
     val actual = creative.interactiveExperience
@@ -1030,39 +1035,57 @@ internal fun checkInteractiveExperience(want: JsonElement, creative: Creative, r
     }
     expect(want is JsonObject, "expect.creative.interactiveExperience must be an object or false (got $want)")
     val spec = want as JsonObject
-    refuseUnknownKeys("expect.creative.interactiveExperience", spec.keys, setOf("type", "prefillAttributeKeys"))
     val type = spec.str("type")
     expect(type != null, "expect.creative.interactiveExperience.type must be a string")
-    expect(type == "lead_generation", "expect.creative.interactiveExperience.type \"$type\" is an unknown type")
+    when (type) {
+        FormExperienceType.LEAD_GENERATION.wireName -> {
+            refuseUnknownKeys("expect.creative.interactiveExperience", spec.keys, setOf("type", "prefillAttributeKeys"))
+            expect(
+                actual is InteractiveExperience.LeadGeneration,
+                "the creative carries a lead_generation interactiveExperience (got $actual)"
+            )
+            val lead = actual as InteractiveExperience.LeadGeneration
+            val prefill = (spec["prefillAttributeKeys"] as? JsonArray)?.map { it.jsonPrimitive.content }
+            expect(prefill != null, "expect.creative.interactiveExperience.prefillAttributeKeys must be an array")
+            val got = lead.prefillAttributeKeys.map { it.wireName }
+            expect(got == prefill, "prefillAttributeKeys is $prefill, in that order (got $got)")
+        }
+
+        FormExperienceType.PREFERENCE_COLLECTOR.wireName -> {
+            refuseUnknownKeys("expect.creative.interactiveExperience", spec.keys, setOf("type"))
+            // The only public prefill surface is LeadGeneration.prefillAttributeKeys: a survey never reads as one.
+            expect(
+                actual is InteractiveExperience.Unsupported && actual.type == type,
+                "the creative carries a preference_collector interactiveExperience with no prefill keys (got $actual)"
+            )
+        }
+
+        else -> expect(false, "expect.creative.interactiveExperience.type \"$type\" is an unknown type")
+    }
+    val form = creative.formExperience
+    expect(form != null, "the creative opens a form (formExperience is null for $actual)")
+    form!!
+    expect(form.type.wireName == type, "formExperience.type is $type (got ${form.type})")
+    expect(Regex("^form_$ULID_BODY$").matches(form.formId), "formId is a form id (got ${form.formId})")
     expect(
-        actual is InteractiveExperience.LeadGeneration,
-        "the creative carries a lead_generation interactiveExperience (got $actual)"
-    )
-    val lead = actual as InteractiveExperience.LeadGeneration
-    val prefill = (spec["prefillAttributeKeys"] as? JsonArray)?.map { it.jsonPrimitive.content }
-    expect(prefill != null, "expect.creative.interactiveExperience.prefillAttributeKeys must be an array")
-    val got = lead.prefillAttributeKeys.map { it.wireName }
-    expect(got == prefill, "prefillAttributeKeys is $prefill, in that order (got $got)")
-    expect(Regex("^form_$ULID_BODY$").matches(lead.formId), "formId is a form id (got ${lead.formId})")
-    expect(
-        Regex("^form_version_$ULID_BODY$").matches(lead.preparedVersionId),
-        "preparedVersionId is a form version id (got ${lead.preparedVersionId})"
+        Regex("^form_version_$ULID_BODY$").matches(form.preparedVersionId),
+        "preparedVersionId is a form version id (got ${form.preparedVersionId})"
     )
     expect(
-        Regex("^form_instance_$ULID_BODY$").matches(lead.formInstanceId),
-        "formInstanceId is a form instance id (got ${lead.formInstanceId})"
+        Regex("^form_instance_$ULID_BODY$").matches(form.formInstanceId),
+        "formInstanceId is a form instance id (got ${form.formInstanceId})"
     )
-    val launch = runCatching { java.net.URI(lead.launchUrl) }.getOrNull()
+    val launch = runCatching { java.net.URI(form.launchUrl) }.getOrNull()
     expect(
         launch != null && launch.isAbsolute && launch.scheme == "https" && !launch.host.isNullOrEmpty() &&
             launch.rawQuery == null && launch.rawFragment == null,
-        "launchUrl is an absolute https URL with a host and no query or fragment (got ${lead.launchUrl}); " +
+        "launchUrl is an absolute https URL with a host and no query or fragment (got ${form.launchUrl}); " +
             "the engine was likely reached on a loopback host, which makes it mint http: set $LG_BASE_URL_ENV"
     )
-    expect(lead.preparationToken.isNotEmpty(), "preparationToken is non-empty")
+    expect(form.preparationToken.isNotEmpty(), "preparationToken is non-empty")
     expect(
-        lead.expiresAtEpochMillis > receivedAtMillis,
-        "expiresAt is after the response was received (${lead.expiresAtEpochMillis} vs $receivedAtMillis)"
+        form.expiresAtEpochMillis > receivedAtMillis,
+        "expiresAt is after the response was received (${form.expiresAtEpochMillis} vs $receivedAtMillis)"
     )
 }
 

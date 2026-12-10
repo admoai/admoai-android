@@ -63,12 +63,19 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
      * returns them for the caller to dispose on the main thread. A controller registered afterwards
      * belongs to the new generation and is not among them.
      */
-    fun invalidateAll(): List<LeadFormController> = synchronized(controllers) {
-        generation++
-        val detached = controllers.mapNotNull { it.get() }
-        controllers.clear()
-        detached
-    }
+    fun invalidateAll(): List<LeadFormController> = invalidateWhere { true }
+
+    /**
+     * As [invalidateAll], but detaches only the controllers [predicate] selects: the generation still
+     * advances, so no form created before this call can look up or send values any more.
+     */
+    fun invalidateWhere(predicate: (LeadFormController) -> Boolean): List<LeadFormController> =
+        synchronized(controllers) {
+            generation++
+            val detached = controllers.mapNotNull { it.get() }.filter(predicate)
+            controllers.removeAll { ref -> ref.get().let { it == null || it in detached } }
+            detached
+        }
 
     /**
      * A hidden place may have freed: starts the controller that has waited longest to prepare, if

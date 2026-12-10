@@ -127,6 +127,19 @@ Feature: An app reads and opens the form a creative carries, Lead Generation or 
     And the lead controller is not
 
   @PC-BR-313
+  Scenario: turning lead forms off disposes every lead controller and keeps surveys
+    Given an app that opted in to Lead Generation, declared surveys, and holds a lead controller and a survey controller
+    When it turns the Lead Generation opt-in off
+    Then the lead controller is disposed
+    And the survey controller is not
+
+  @PC-BR-164 @PC-BR-313
+  Scenario: signing out disposes every form of every type
+    Given an app that holds a lead controller and a survey controller
+    When the signed-in person changes or the app disposes all forms on sign-out
+    Then both controllers are disposed, so no one sees another person's saved answers
+
+  @PC-BR-313
   Scenario: a survey requested while surveys are being turned off is never handed out
     Given an app that declared surveys asks for a survey controller
     When it turns surveys off on another thread while that controller is being created
@@ -136,3 +149,74 @@ Feature: An app reads and opens the form a creative carries, Lead Generation or 
   Scenario: a completed form's receipt is read the same way whatever its type
     Given a controller whose form was completed
     Then its state carries the response's receipt as its response id, and no answer
+
+  # K3: step events, lifecycle, expired preparation and recovery (contract pack F2 §3–§4).
+
+  @PC-BR-232 @PC-BR-235
+  Scenario: a survey step is reported once per form instance with the URL its page gave
+    Given a survey whose page sent the step URL of its first step after activation
+    When the page reports that step reached, twice, and again after the form reloads and reactivates
+    Then the SDK fires that step's URL exactly once, as given, with the SDK's timing values only
+
+  @PC-BR-185 @PC-BR-246
+  Scenario: a step the page never gave a URL for is dropped without failing the survey
+    Given a survey that was activated
+    When the page reports a step reached for which no step URL arrived
+    Then nothing is fired and the survey stays as it was
+
+  @PC-BR-246
+  Scenario: a repeated step URL keeps the first one
+    Given a survey whose page sent a step URL
+    When the page sends a different URL for the same step
+    Then the step reached is reported with the first URL
+
+  @PC-BR-246
+  Scenario: a new activation replaces the step URLs of steps not yet reached
+    Given a visible survey whose page sent a step URL for a step not yet reached
+    When the page activates again and sends a different URL for that step
+    Then reaching the step reports the URL sent after the new activation
+
+  @PC-BR-143
+  Scenario: an expired survey preparation never opens and releases its view
+    Given a survey prepared before its preparation expired
+    When the viewer taps it after it expired
+    Then the survey reads expired, so the app hides the ad or asks for a new one
+    And nothing is activated and its view is released
+
+  @PC-BR-143
+  Scenario: a survey never tapped expires by itself at its deadline
+    Given a survey prepared and on screen that the viewer has not tapped
+    When its preparation deadline passes
+    Then the survey reads expired without a tap and its view is released, so the app stops showing it
+    And a survey the viewer already tapped, and a Lead Generation form, are not expired by the clock alone
+
+  @PC-BR-143
+  Scenario: a survey whose deadline passed in the background reads expired as soon as the app is back
+    Given a survey prepared and never tapped, in an app sent to the background
+    When its deadline passes in real time while the device sleeps
+    Then the survey reads expired as soon as the app returns to the foreground
+
+  @PC-BR-143
+  Scenario: a survey the app dropped is not kept alive by its deadline watch
+    Given a survey never tapped, whose deadline is still ahead
+    When the app drops its controller without disposing it
+    Then the survey can be reclaimed before its deadline, and its watch stops on the next foreground change
+
+  @PC-BR-162
+  Scenario: a survey page that cannot load for now can be retried in the same view
+    Given a survey whose page failed to load because the device is offline or the server failed
+    When the app retries
+    Then the same page is loaded again and the tap still opens it
+
+  @PC-BR-184
+  Scenario: a survey whose completion answer was lost stays on screen for the page to recover
+    Given a survey the viewer is completing
+    When the page reports that the completion failed
+    Then the survey is on screen again, in the same view, and its next attempt is followed
+
+  @PC-BR-311
+  Scenario: a survey whose renderer was killed can be retried before it opens and ends after
+    Given a survey whose renderer was lost before it was activated
+    Then the app can retry it in a fresh view and the tap is kept
+    And a survey whose renderer is lost on screen fails for good and releases its view
+

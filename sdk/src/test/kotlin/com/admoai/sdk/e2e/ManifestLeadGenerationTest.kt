@@ -13,7 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** Offline: schemaVersion 8, the Lead Generation descriptor assertion and the non-loopback base. */
+/** Offline: schemaVersion 8 and 11, the Lead Generation and survey descriptor assertions and the non-loopback base. */
 class ManifestLeadGenerationTest {
 
     private val json = Json {
@@ -73,13 +73,13 @@ class ManifestLeadGenerationTest {
     }
 
     @Test
-    fun `schemaVersion 10 is executed and 11 is refused`() {
-        for (v in 6..10) checkSchemaVersion(v)
+    fun `schemaVersion 11 is executed and 12 is refused`() {
+        for (v in 6..11) checkSchemaVersion(v)
         try {
-            checkSchemaVersion(11)
-            fail("schemaVersion 11 must be refused")
+            checkSchemaVersion(12)
+            fail("schemaVersion 12 must be refused")
         } catch (e: IllegalStateException) {
-            assertTrue(e.message.orEmpty().contains("schemaVersion 11"))
+            assertTrue(e.message.orEmpty().contains("schemaVersion 12"))
         }
     }
 
@@ -169,12 +169,60 @@ class ManifestLeadGenerationTest {
         fails(creative(lead(token = "")), containing = "preparationToken")
     }
 
+    // The contract pack's own survey descriptor (adhub F2), vendored verbatim; it expires 2026-11-12T15:15:00Z.
+    private fun survey(): Creative = json.decodeFromString<Creative>(
+        """{"contents":[{"key":"headline","type":"text","value":"Hello"}],"delivery":"json",""" +
+            java.io.File(
+                "src/test/resources/interactive-experience-contract/decision/creative-descriptor-preference-collector.json"
+            ).readText().trim().removePrefix("{")
+    )
+
+    private val surveyReceivedAt = java.time.Instant.parse("2026-11-12T15:00:00Z").toEpochMilli()
+
+    private val wantedSurvey = """{"interactiveExperience":{"type":"preference_collector"}}"""
+
+    @Test
+    fun `a type-only preference_collector expectation passes on a served survey`() {
+        assertCreative(survey(), spec(wantedSurvey), surveyReceivedAt)
+    }
+
+    @Test
+    fun `a survey expectation fails on a lead form, an expired survey, or with prefill keys`() {
+        fails(creative(lead()), wantedSurvey, containing = "preference_collector interactiveExperience")
+        try {
+            assertCreative(survey(), spec(wantedSurvey), surveyReceivedAt + 3_600_000)
+            fail("an expired survey must fail")
+        } catch (e: AssertionError) {
+            assertTrue("message was: ${e.message}", e.message.orEmpty().contains("expiresAt"))
+        }
+        try {
+            assertCreative(
+                survey(),
+                spec("""{"interactiveExperience":{"type":"preference_collector","prefillAttributeKeys":[]}}"""),
+                surveyReceivedAt
+            )
+            fail("prefillAttributeKeys on a survey expectation must be refused")
+        } catch (e: AssertionError) {
+            assertTrue("message was: ${e.message}", e.message.orEmpty().contains("does not execute"))
+        }
+    }
+
+    @Test
+    fun `a lead_generation expectation fails on a served survey`() {
+        try {
+            assertCreative(survey(), spec(wanted), surveyReceivedAt)
+            fail("a survey must not pass a lead_generation expectation")
+        } catch (e: AssertionError) {
+            assertTrue("message was: ${e.message}", e.message.orEmpty().contains("carries a lead_generation"))
+        }
+    }
+
     @Test
     fun `an unknown type, an unknown key or a non-object value fails`() {
         val c = creative(lead())
         fails(
             c,
-            """{"interactiveExperience":{"type":"survey","prefillAttributeKeys":[]}}""",
+            """{"interactiveExperience":{"type":"survey"}}""",
             containing = "unknown type"
         )
         fails(
