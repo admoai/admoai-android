@@ -3580,7 +3580,11 @@ import com.admoai.sdk.model.response.Creative
 fun isSurvey(creative: Creative): Boolean =
     creative.formExperience?.type == FormExperienceType.PREFERENCE_COLLECTOR
 
-/** Whether to show [creative] at all: an ordinary creative, or one whose form this SDK can open. */
+/**
+ * False for a creative never to show: one whose form this SDK cannot open. True does not promise a
+ * form: a type you did not declare, or a device that cannot host it, still gets a `null` controller
+ * in Step 3, and that creative is not shown either.
+ */
 fun showable(creative: Creative): Boolean =
     creative.interactiveExperience == null || creative.formExperience != null
 ```
@@ -3688,7 +3692,7 @@ never adds the step to it. Never fire a survey's events yourself.
 - **The 15-minute deadline** is the same as for Lead Generation, but a survey not opened in time moves to `LeadFormState.Expired` by itself, without a tap: collect `controller.state`. Stop showing the creative, never fire its click, and request a new ad; the survey does not prepare again. The deadline is real time: if it passes while the app is in the background, the survey moves to expired as soon as the app comes back. Call `open()` before you fire the click, as above, so a tap at the deadline fires none.
 - **Offline, or the page could not load** before the survey opened: `LeadFormState.Failed(retryable = true)`; `retry()` loads it again for the same survey.
 - **A submission whose answer was lost**: the survey page asks the form service and shows the result; your app only sees `LeadFormState.Submitted` when the response was accepted.
-- **The web content stopped** after the survey opened: `LeadFormState.Failed("renderer_gone", retryable = false)`. Close it and remove the ad.
+- **The web content stopped**: `LeadFormState.Failed("renderer_gone")`, retryable before the survey page activated and not after, as in the Lead Generation [error table](#errors). After activation, close it and remove the ad.
 - **Answers are saved step by step** by the survey page, never by your app. A survey the viewer closes halfway does not reopen from the same creative: request a new ad.
 
 ### For AI coding agents
