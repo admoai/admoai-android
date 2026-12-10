@@ -196,6 +196,12 @@ Feature: An app reads and opens the form a creative carries, Lead Generation or 
     When its deadline passes in real time while the device sleeps
     Then the survey reads expired as soon as the app returns to the foreground
 
+  @PC-BR-143
+  Scenario: a survey the app dropped is not kept alive by its deadline watch
+    Given a survey never tapped, whose deadline is still ahead
+    When the app drops its controller without disposing it
+    Then the survey can be reclaimed before its deadline, and its watch stops on the next foreground change
+
   @PC-BR-162
   Scenario: a survey page that cannot load for now can be retried in the same view
     Given a survey whose page failed to load because the device is offline or the server failed

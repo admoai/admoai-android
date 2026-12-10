@@ -1082,6 +1082,7 @@ class LeadFormController internal constructor(
 
     /** The viewer tapped this form at least once: from then on only [open] judges its deadline. */
     private var tapped = false
+    private val weakSelf = java.lang.ref.WeakReference(this)
     private var cancelExpiryWatch: (() -> Unit)? = null
     private var stopExpiryForeground: (() -> Unit)? = null
 
@@ -1099,8 +1100,17 @@ class LeadFormController internal constructor(
         }
         val monotonic = descriptor.deadlineElapsedRealtimeMillis
         val left = if (monotonic != null) monotonic - elapsedRealtime() else descriptor.expiresAtEpochMillis - clock()
-        // Judged again when it fires: a timer that ran early (or a clock that moved) arms again.
-        cancelExpiryWatch = scheduler.postDelayed(left.coerceAtLeast(EXPIRY_RECHECK_MS)) { watchExpiry() }
+        // Judged again when it fires: a timer that ran early (or a clock that moved) arms again. The
+        // timer holds the form weakly: a survey the app dropped is never kept alive until its deadline.
+        val self = weakSelf
+        cancelExpiryWatch = scheduler.postDelayed(left.coerceAtLeast(EXPIRY_RECHECK_MS)) { self.get()?.watchExpiry() }
+    }
+
+    private fun onForegroundForExpiry(back: Boolean) {
+        if (back && cancelExpiryWatch != null) {
+            cancelExpiryWatch?.invoke()
+            watchExpiry()
+        }
     }
 
     private fun stopExpiryWatch() {
@@ -1114,12 +1124,15 @@ class LeadFormController internal constructor(
         if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) {
             // The deadline is real time (the token expires on the server whatever the app does), but
             // the timer runs on uptime, which a sleeping device stops: back in the foreground, judge again.
-            stopExpiryForeground = foreground.observe { back ->
-                if (back && cancelExpiryWatch != null) {
-                    cancelExpiryWatch?.invoke()
-                    watchExpiry()
-                }
+            // The process lifecycle outlives every form: it holds this one weakly, and a listener whose
+            // form was collected unsubscribes itself.
+            val self = weakSelf
+            var unsubscribe: (() -> Unit)? = null
+            unsubscribe = foreground.observe { back ->
+                val form = self.get()
+                if (form == null) unsubscribe?.invoke() else form.onForegroundForExpiry(back)
             }
+            stopExpiryForeground = unsubscribe
             watchExpiry()
             if (cancelExpiryWatch == null) stopExpiryWatch()
         }
