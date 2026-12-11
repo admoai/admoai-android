@@ -206,6 +206,11 @@ class FixtureScenariosTest(
                 step.containsKey("slideClick") ->
                     sdk.trackSlideClick(live.slides[step.int("slideClick") - 1], live)
 
+                step.containsKey("slideChange") -> {
+                    val change = parseSlideStep(id, step) as SlideStep.Change
+                    sdk.trackSlideChange(live.slides[change.position - 1], change.change)
+                }
+
                 step.containsKey("newResponse") -> {
                     current += 1
                     creativeOf(current)

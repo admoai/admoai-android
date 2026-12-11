@@ -2,6 +2,7 @@ package com.admoai.sdk
 
 import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.model.response.Creative
+import com.admoai.sdk.model.response.SlideChange
 import com.admoai.sdk.model.response.slides
 import com.admoai.sdk.network.ThirdPartyTrackerDispatcher
 import io.ktor.client.engine.mock.MockEngine
@@ -28,6 +29,24 @@ import org.junit.Test
  *   As a publisher's tech team
  *   I want one call per slide view and per slide click
  *   So that each slide is counted once per served response and every tap is billed once
+ *
+ * Feature: A rider's move and an automatic move are reported apart
+ *   As a publisher's tech team
+ *   I want to say who moved the Carousel to the slide now on screen
+ *   So that a rider's swipe and an auto-play advance are counted separately, once per slide
+ *
+ *   Scenario: A rider swipes to a slide not yet seen
+ *     When the app reports a user move to slide 2
+ *     Then the slide's view is sent, then its swipe, and nothing else
+ *   Scenario: An auto-play timer advances to a slide
+ *     When the app reports an automatic move to slide 2
+ *     Then the slide's view is sent, then its auto-swipe, never a swipe
+ *   Scenario: Each kind of move is counted once per slide per response
+ *     When the same move to the same slide is reported again
+ *     Then nothing is sent, and a new response counts again
+ *   Scenario: The first show is not a move
+ *     When the app reports slide 1 as viewed
+ *     Then no swipe of either kind is sent
  *
  * The shared cross-SDK scenarios (F16-F20) run in [FixtureScenariosTest]; these tests pin the same
  * rules on hand-built creatives, plus the edges the manifest does not name. Mirrors the iOS suite
@@ -79,9 +98,20 @@ class SlideTrackingTest {
         return sdk
     }
 
-    private fun slideJson(n: Int, views: Boolean = true, clicks: Boolean = true): String {
+    private fun slideJson(
+        n: Int,
+        views: Boolean = true,
+        clicks: Boolean = true,
+        swipe: Boolean = false,
+        autoSwipe: Boolean = false
+    ): String {
+        val viewEntries = listOfNotNull(
+            if (views) """{"key": "slide_view", "url": "https://t/slide$n/view"}""" else null,
+            if (swipe) """{"key": "slide_swipe", "url": "https://t/slide$n/swipe"}""" else null,
+            if (autoSwipe) """{"key": "slide_auto_swipe", "url": "https://t/slide$n/autoswipe"}""" else null
+        )
         val tracking = listOfNotNull(
-            if (views) """"views": [{"key": "slide_view", "url": "https://t/slide$n/view"}]""" else null,
+            if (viewEntries.isEmpty()) null else """"views": [${viewEntries.joinToString(",")}]""",
             if (clicks) """"clicks": [{"key": "default", "url": "https://t/slide$n/click"}]""" else null
         ).joinToString(",")
         return """{"slideId": "slide_$n", "position": $n, "contents": [], "tracking": {$tracking}}"""
@@ -329,5 +359,155 @@ class SlideTrackingTest {
         a.join(3_000)
         b.join(3_000)
         assertEquals(listOf("https://t/slide1/view", "https://t/slide1/click"), log.toList())
+    }
+
+    // ---- slide changes ----
+
+    private fun swipeCreative(slides: Int = 2): Creative =
+        creative(*(1..slides).map { slideJson(it, swipe = true, autoSwipe = true) }.toTypedArray())
+
+    @Test
+    fun `a user move to an unseen slide sends the view then the swipe`() {
+        val creative = swipeCreative()
+        val sdk = sdk()
+        sdk.trackSlideChange(creative.slides[1], SlideChange.USER)
+        settle(2)
+        assertEquals(listOf("https://t/slide2/view", "https://t/slide2/swipe"), dispatched.toList())
+        assertEquals(2, firstPartyArrived.size)
+    }
+
+    @Test
+    fun `an automatic move sends the view then the auto swipe and never the swipe`() {
+        val creative = swipeCreative()
+        val sdk = sdk()
+        sdk.trackSlideChange(creative.slides[1], SlideChange.AUTOMATIC)
+        settle(2)
+        assertEquals(listOf("https://t/slide2/view", "https://t/slide2/autoswipe"), dispatched.toList())
+        assertTrue(!firstPartyArrived.contains("https://t/slide2/swipe"))
+    }
+
+    @Test
+    fun `a user move to an already viewed slide sends only the swipe`() {
+        val creative = swipeCreative()
+        val sdk = sdk()
+        sdk.trackSlideView(creative.slides[1])
+        settle(1)
+        dispatched.clear()
+        firstPartyArrived.clear()
+        sdk.trackSlideChange(creative.slides[1], SlideChange.USER)
+        settle(1)
+        assertEquals(listOf("https://t/slide2/swipe"), dispatched.toList())
+    }
+
+    @Test
+    fun `the same move to the same slide is sent once per response`() {
+        val creative = swipeCreative()
+        val sdk = sdk()
+        sdk.trackSlideChange(creative.slides[1], SlideChange.USER)
+        sdk.trackSlideChange(creative.slides[1], SlideChange.USER)
+        sdk.trackSlideChange(creative.slides[0], SlideChange.AUTOMATIC)
+        sdk.trackSlideChange(creative.slides[0], SlideChange.AUTOMATIC)
+        settle(4)
+        assertEquals(
+            listOf(
+                "https://t/slide2/view",
+                "https://t/slide2/swipe",
+                "https://t/slide1/view",
+                "https://t/slide1/autoswipe"
+            ),
+            dispatched.toList()
+        )
+        assertEquals(4, firstPartyArrived.size)
+    }
+
+    @Test
+    fun `a user move then an automatic move to the same slide sends each kind once`() {
+        val creative = swipeCreative()
+        val sdk = sdk()
+        sdk.trackSlideChange(creative.slides[1], SlideChange.USER)
+        sdk.trackSlideChange(creative.slides[1], SlideChange.AUTOMATIC)
+        sdk.trackSlideChange(creative.slides[1], SlideChange.USER)
+        sdk.trackSlideChange(creative.slides[1], SlideChange.AUTOMATIC)
+        settle(3)
+        assertEquals(
+            listOf("https://t/slide2/autoswipe", "https://t/slide2/swipe", "https://t/slide2/view"),
+            dispatched.toList().sorted()
+        )
+        assertEquals(3, dispatched.size)
+    }
+
+    @Test
+    fun `the first show sends no swipe of either kind`() {
+        val creative = swipeCreative()
+        val sdk = sdk()
+        sdk.trackSlideView(creative.slides[0])
+        sdk.trackSlideViews(creative.slides)
+        settle(2)
+        assertEquals(setOf("https://t/slide1/view", "https://t/slide2/view"), firstPartyArrived.toSet())
+        assertEquals(2, firstPartyArrived.size)
+    }
+
+    @Test
+    fun `a slide without swipe entries sends the view only and an untracked slide nothing`() {
+        val creative = creative(slideJson(1), """{"slideId": "slide_2", "position": 2, "contents": []}""")
+        val sdk = sdk()
+        sdk.trackSlideChange(creative.slides[0], SlideChange.USER)
+        sdk.trackSlideChange(creative.slides[0], SlideChange.AUTOMATIC)
+        sdk.trackSlideChange(creative.slides[1], SlideChange.USER)
+        sdk.trackSlideChange(creative.slides[1], SlideChange.AUTOMATIC)
+        settle(1)
+        assertEquals(
+            "an older engine: the view only, nothing fails",
+            listOf("https://t/slide1/view"),
+            firstPartyArrived.toList()
+        )
+    }
+
+    @Test
+    fun `a slide change never fans out third-party trackers`() {
+        val creative = swipeCreative()
+        val sdk = sdk()
+        sdk.trackSlideChange(creative.slides[0], SlideChange.USER)
+        sdk.trackSlideChange(creative.slides[1], SlideChange.AUTOMATIC)
+        settle(4)
+        assertTrue(thirdPartyArrived.isEmpty())
+        assertEquals(4, firstPartyArrived.size)
+        assertTrue(firstPartyArrived.all { it.startsWith("https://t/") })
+    }
+
+    @Test
+    fun `a new response counts the same slide again`() {
+        val first = swipeCreative()
+        val second = creative(
+            """{"slideId": "slide_1", "position": 1, "contents": [], "tracking": {"views": [
+              {"key": "slide_view", "url": "https://t/r2/slide1/view"},
+              {"key": "slide_swipe", "url": "https://t/r2/slide1/swipe"}]}}"""
+        )
+        val sdk = sdk()
+        sdk.trackSlideChange(first.slides[0], SlideChange.USER)
+        settle(2)
+        dispatched.clear()
+        sdk.trackSlideChange(second.slides[0], SlideChange.USER)
+        settle(4)
+        assertEquals(listOf("https://t/r2/slide1/view", "https://t/r2/slide1/swipe"), dispatched.toList())
+    }
+
+    /**
+     * Many threads move to and view the same slide: its view goes out once, before its swipe, and
+     * its swipe goes out once.
+     */
+    @Test
+    fun `slide changes racing each other and a view still send the view once and first`() {
+        val creative = swipeCreative(slides = 1)
+        val sdk = sdk()
+        val slide = creative.slides[0]
+        val threads = (0 until 16).map { index ->
+            thread {
+                if (index % 3 == 0) sdk.trackSlideView(slide) else sdk.trackSlideChange(slide, SlideChange.USER)
+            }
+        }
+        threads.forEach { it.join(5_000) }
+        settle(2)
+        assertEquals(listOf("https://t/slide1/view", "https://t/slide1/swipe"), dispatched.toList())
     }
 }
