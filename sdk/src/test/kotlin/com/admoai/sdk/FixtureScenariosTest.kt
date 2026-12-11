@@ -200,6 +200,7 @@ class FixtureScenariosTest(
         for (element in steps) {
             val step = element.jsonObject
             val live = creativeOf(current)
+            if (step.size != 1) failWith("$id: slideTracking step $step must name exactly one action")
             when {
                 step.containsKey("slideView") -> sdk.trackSlideView(live.slides[step.int("slideView") - 1])
 

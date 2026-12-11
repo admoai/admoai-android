@@ -849,8 +849,8 @@ class Admoai private constructor() {
      * pager's "page changed" callback (not on every scroll frame):
      *
      * - [SlideChange.USER]: the rider moved it: a drag, a swipe, an arrow or a dot.
-     * - [SlideChange.AUTOMATIC]: your app moved it: an auto-play timer or any other programmatic
-     *   advance.
+     * - [SlideChange.AUTOMATIC]: your app moved it on its own: an auto-play timer, never a move
+     *   the rider asked for with an arrow or a dot.
      *
      * It sends the slide's pending `slide_view` first (exactly what [trackSlideView] sends, so
      * never call both for the same move), then the slide's `slide_swipe` for a rider's move or

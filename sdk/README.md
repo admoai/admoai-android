@@ -2000,7 +2000,7 @@ for each call.
 | Impression | the Carousel was on screen | `fireImpression(creative.tracking)` | once, when the Carousel is visible | as the line item says |
 | `slide_view` | the slide was seen | `trackSlideView(slide)`, and first by `trackSlideChange` and `trackSlideClick` | the first time the slide is on screen, once per response | never |
 | `slide_swipe` | the **rider** moved the Carousel to this slide (drag, arrow, dot) | `trackSlideChange(slide, SlideChange.USER)` | once per slide per response | never |
-| `slide_auto_swipe` | **your app** moved the Carousel to this slide (auto-play timer) | `trackSlideChange(slide, SlideChange.AUTOMATIC)` | once per slide per response | never |
+| `slide_auto_swipe` | **your app** moved the Carousel to this slide on its own (auto-play timer) | `trackSlideChange(slide, SlideChange.AUTOMATIC)` | once per slide per response | never |
 | `default` click | the rider tapped the slide and its destination opened | `trackSlideClick(slide, creative)` | on every tap that opens | as the line item says |
 
 Swipes are reported in Ad Manager per slide, manual and automatic apart, together with how deep
@@ -2146,6 +2146,13 @@ class SlideAdapter(
 Wire `next()` and `previous()` to your arrow buttons, `goTo(index)` to your dots (for example a
 `TabLayoutMediator`), and call `carouselBecameVisible()` from the visibility check you already use
 for impressions.
+
+**One Carousel object per decision response.** `current` and `shown` belong to the response the
+object was built for. When a new response replaces the Carousel, build a new `ManualCarousel` (or
+`AutoPlayCarousel`, after calling `carouselBecameHidden()` on the old one) for it: it starts at the
+first slide and reports its own impression and first view. In Compose, wrap the call in
+`key(requestCount) { CarouselPager(...) }` with a counter your app increments for each response, so
+the pager state starts over too.
 
 ### Example: an automatic Carousel (ViewPager2)
 
@@ -2322,7 +2329,7 @@ fun CarouselPager(
     // First show: a view, not a move. Run it when your visibility rule passes.
     LaunchedEffect(creative) {
         sdk.fireImpression(creative.tracking)
-        sdk.trackSlideView(slides[pagerState.settledPage])
+        slides.getOrNull(pagerState.settledPage)?.let { sdk.trackSlideView(it) }
     }
 
     // Every move: reported once, after the page settled, with who moved it.
