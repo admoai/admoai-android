@@ -1999,25 +1999,25 @@ for each call.
 |---|---|---|---|---|
 | Impression | the Carousel was on screen | `fireImpression(creative.tracking)` | once, when the Carousel is visible | as the line item says |
 | `slide_view` | the slide was seen | `trackSlideView(slide)`, and first by `trackSlideChange` and `trackSlideClick` | the first time the slide is on screen, once per response | never |
-| `slide_swipe` | the **rider** moved the Carousel to this slide (drag, arrow, dot) | `trackSlideChange(slide, SlideChange.USER)` | once per slide per response | never |
+| `slide_swipe` | the **user** moved the Carousel to this slide (drag, arrow, dot) | `trackSlideChange(slide, SlideChange.USER)` | once per slide per response | never |
 | `slide_auto_swipe` | **your app** moved the Carousel to this slide on its own (auto-play timer) | `trackSlideChange(slide, SlideChange.AUTOMATIC)` | once per slide per response | never |
-| `default` click | the rider tapped the slide and its destination opened | `trackSlideClick(slide, creative)` | on every tap that opens | as the line item says |
+| `default` click | the user tapped the slide and its destination opened | `trackSlideClick(slide, creative)` | on every tap that opens | as the line item says |
 
-Swipes are reported in Ad Manager per slide, manual and automatic apart, together with how deep
-riders get into the Carousel. No third-party tracker ever fires on a view or a swipe.
+Ad Manager shows the swipes each slide received, manual and automatic added together, and how far
+into the Carousel users get on average. No third-party tracker ever fires on a view or a swipe.
 
 ### Which call do I make when?
 
 | What happened on screen | Call |
 |---|---|
 | The Carousel became visible (your visibility rule passed) | `sdk.fireImpression(creative.tracking)` once, then `sdk.trackSlideView(firstSlide)` |
-| The rider dragged to another slide and the pager came to rest | `sdk.trackSlideChange(slide, SlideChange.USER)` |
-| The rider tapped an arrow or a dot and the pager came to rest | `sdk.trackSlideChange(slide, SlideChange.USER)` |
+| The user dragged to another slide and the pager came to rest | `sdk.trackSlideChange(slide, SlideChange.USER)` |
+| The user tapped an arrow or a dot and the pager came to rest | `sdk.trackSlideChange(slide, SlideChange.USER)` |
 | Your auto-play timer moved to the next slide | `sdk.trackSlideChange(slide, SlideChange.AUTOMATIC)` |
-| The rider dragged while auto-play was running | `sdk.trackSlideChange(slide, SlideChange.USER)` (the rider moved it) |
+| The user dragged while auto-play was running | `sdk.trackSlideChange(slide, SlideChange.USER)` (the user moved it) |
 | The Carousel looped back to a slide already reported | the same call as any move; the SDK sends nothing it already sent for this response |
-| The rider dragged a little and the pager snapped back to the same slide | nothing: the slide did not change |
-| The rider tapped a slide and its destination opened | `sdk.trackSlideClick(slide, creative)` |
+| The user dragged a little and the pager snapped back to the same slide | nothing: the slide did not change |
+| The user tapped a slide and its destination opened | `sdk.trackSlideClick(slide, creative)` |
 | A new decision response replaced the Carousel | start again from the first row: a new response is counted again |
 
 `trackSlideChange` sends the slide's `slide_view` first when it was not sent yet, then the swipe.
@@ -2029,7 +2029,7 @@ So a slide reached by a move needs no separate `trackSlideView`.
   not when the drag starts, not halfway. One settled move, one call.
 - **Your app says who moved it.** No pager API tells you whether a page changed because of a finger
   or because of your own code. Remember it yourself: set `AUTOMATIC` just before your timer scrolls,
-  and treat every other move as the rider's.
+  and treat every other move as the user's.
 - **Pass the `Slide` you rendered**, never an index and never the creative.
 
 ### Example: a manual Carousel (ViewPager2)
@@ -2062,7 +2062,7 @@ import com.admoai.sdk.model.response.Slide
 import com.admoai.sdk.model.response.SlideChange
 import com.admoai.sdk.model.response.slides
 
-/** A Carousel only the rider moves: drag, arrows, dots. No timer. */
+/** A Carousel only the user moves: drag, arrows, dots. No timer. */
 class ManualCarousel(
     private val context: Context,
     private val sdk: Admoai,
@@ -2077,7 +2077,7 @@ class ManualCarousel(
         pager.adapter = SlideAdapter(slides, ::slideTapped)
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrollStateChanged(state: Int) {
-                // A drag, an arrow and a dot all come to rest here: the rider's move.
+                // A drag, an arrow and a dot all come to rest here: the user's move.
                 if (state == ViewPager2.SCROLL_STATE_IDLE) settle(SlideChange.USER)
             }
         })
@@ -2092,7 +2092,7 @@ class ManualCarousel(
         sdk.trackSlideView(slides[current])
     }
 
-    // Arrows and dots: the rider asked for a page. The animated scroll ends in
+    // Arrows and dots: the user asked for a page. The animated scroll ends in
     // SCROLL_STATE_IDLE, which reports it.
     fun next() = goTo(current + 1)
     fun previous() = goTo(current - 1)
@@ -2157,7 +2157,7 @@ the pager state starts over too.
 ### Example: an automatic Carousel (ViewPager2)
 
 The same pager, moved by a timer. The timer marks its move automatic **before** it scrolls; a drag
-(`SCROLL_STATE_DRAGGING`) marks the move as the rider's and pauses the timer until the page
+(`SCROLL_STATE_DRAGGING`) marks the move as the user's and pauses the timer until the page
 settles. The timer stops when the Carousel leaves the screen, so nothing moves, and nothing is
 reported, unseen.
 
@@ -2176,7 +2176,7 @@ import com.admoai.sdk.model.response.Slide
 import com.admoai.sdk.model.response.SlideChange
 import com.admoai.sdk.model.response.slides
 
-/** A Carousel that plays by itself every few seconds, and that the rider can still move. */
+/** A Carousel that plays by itself every few seconds, and that the user can still move. */
 class AutoPlayCarousel(
     private val context: Context,
     private val sdk: Admoai,
@@ -2199,7 +2199,7 @@ class AutoPlayCarousel(
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrollStateChanged(state: Int) {
                 when (state) {
-                    // The rider grabs the Carousel during auto-play: that move is the rider's.
+                    // The user grabs the Carousel during auto-play: that move is the user's.
                     // Pause while the finger is down, and restart the countdown when the page settles.
                     ViewPager2.SCROLL_STATE_DRAGGING -> {
                         movedBy = SlideChange.USER
@@ -2249,7 +2249,7 @@ class AutoPlayCarousel(
 
     private fun settle() {
         val change = movedBy
-        movedBy = SlideChange.USER          // anything not started by the timer is the rider's
+        movedBy = SlideChange.USER          // anything not started by the timer is the user's
         val index = pager.currentItem
         if (index == current || index !in slides.indices) return
         current = index
@@ -2267,13 +2267,13 @@ class AutoPlayCarousel(
 
     private fun slideTapped(slide: Slide) {
         val url = slide.contents.text("destination_url") ?: return
-        stopTimer()                          // the rider is leaving for the destination
+        stopTimer()                          // the user is leaving for the destination
         if (context.open(url)) sdk.trackSlideClick(slide, creative)
     }
 }
 ```
 
-Arrows and dots on an automatic Carousel are the rider's: call `pager.setCurrentItem(index, true)`
+Arrows and dots on an automatic Carousel are the user's: call `pager.setCurrentItem(index, true)`
 with `movedBy` left at `SlideChange.USER` (the default), exactly as in the manual example.
 
 ### Example: Jetpack Compose (manual, or automatic with `autoPlayMillis`)
@@ -2281,7 +2281,7 @@ with `movedBy` left at `SlideChange.USER` (the default), exactly as in the manua
 A `HorizontalPager`. Every settled page arrives through `snapshotFlow { pagerState.settledPage }`,
 whatever caused it; the composable remembers whether the next change is its own timer's. A drag
 that snaps back never changes `settledPage`, so it reports nothing. Pass `autoPlayMillis = 4_000`
-for an automatic Carousel, or leave it out for a manual one. The timer waits while the rider is
+for an automatic Carousel, or leave it out for a manual one. The timer waits while the user is
 dragging and while the screen is not resumed.
 
 ```kotlin
@@ -2323,7 +2323,7 @@ fun CarouselPager(
     val context = LocalContext.current
     val pagerState = rememberPagerState(pageCount = { slides.size })
 
-    /** Who caused the next settled page. Anything else (a drag, a dot, an arrow) is the rider's. */
+    /** Who caused the next settled page. Anything else (a drag, a dot, an arrow) is the user's. */
     val nextChangeBy = remember { mutableStateOf(SlideChange.USER) }
 
     // First show: a view, not a move. Run it when your visibility rule passes.
@@ -2344,9 +2344,9 @@ fun CarouselPager(
     }
 
     // Auto-play: wait, mark the move automatic BEFORE scrolling, then scroll. The effect restarts
-    // after every settled page, and stops while the rider drags or the screen is not resumed.
+    // after every settled page, and stops while the user drags or the screen is not resumed.
     val dragged by pagerState.interactionSource.collectIsDraggedAsState()
-    // The rider grabs the pager, even in the middle of the timer's scroll: that move is the rider's.
+    // The user grabs the pager, even in the middle of the timer's scroll: that move is the user's.
     LaunchedEffect(dragged) {
         if (dragged) nextChangeBy.value = SlideChange.USER
     }
@@ -2386,8 +2386,9 @@ The example needs Compose Foundation 1.5 or newer for `HorizontalPager` and `set
 - **Do not call `trackSlideView` and `trackSlideChange` for the same move.** `trackSlideChange`
   already sends the view.
 - **Do not report the first slide on first show as a move.** It is a view: `trackSlideView`.
-- **Do not report a rider's arrow or dot tap as `AUTOMATIC`**, and do not report your timer's move
-  as `USER`. The two are counted apart, and that split is what the advertiser reads.
+- **Do not report a user's arrow or dot tap as `AUTOMATIC`**, and do not report your timer's move
+  as `USER`. The two are recorded apart. Reporting one as the other makes the record wrong, and it
+  cannot be corrected afterwards.
 - **Do not keep the timer running while the Carousel is off screen.**
 - **Do not call `fireClick` for a Carousel.** A Carousel has no creative-level click: it sends
   nothing. Use `trackSlideClick`.
@@ -2402,7 +2403,7 @@ twice has one view and two clicks.
 ### Once per response, and what is billed
 
 - **A slide's view, its `slide_swipe` and its `slide_auto_swipe` are each sent at most once for each
-  decision response.** Moving back, looping, or redrawing sends nothing more. A slide the rider
+  decision response.** Moving back, looping, or redrawing sends nothing more. A slide the user
   reaches by hand and later again by the timer records one of each. A new response carries new
   signed URLs and counts again. `trackSlideViews(slides)` is the bulk form of `trackSlideView`,
   with the same rule.

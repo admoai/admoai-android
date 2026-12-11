@@ -56,7 +56,7 @@ internal const val SLIDES_CONTENT_KEY = "slides"
 /** The one view event a slide view reports; a template may file more under `tracking.views`. */
 internal const val SLIDE_VIEW_KEY = "slide_view"
 
-/** The view event a rider's move of a Carousel reports (see [SlideChange.USER]). */
+/** The view event a user's move of a Carousel reports (see [SlideChange.USER]). */
 internal const val SLIDE_SWIPE_KEY = "slide_swipe"
 
 /** The view event an automatic move of a Carousel reports (see [SlideChange.AUTOMATIC]). */

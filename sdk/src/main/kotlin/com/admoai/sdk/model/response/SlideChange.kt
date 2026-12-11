@@ -9,14 +9,14 @@ package com.admoai.sdk.model.response
  */
 enum class SlideChange {
     /**
-     * The rider moved the Carousel: a drag or swipe, a tap on an arrow, a tap on a dot. Sent as
+     * The user moved the Carousel: a drag or swipe, a tap on an arrow, a tap on a dot. Sent as
      * `slide_swipe`.
      */
     USER,
 
     /**
-     * Your app moved the Carousel on its own, without the rider asking: an auto-play timer. A
-     * rider's arrow or dot tap is [USER], even though your code scrolls the pager. Sent as
+     * Your app moved the Carousel on its own, without the user asking: an auto-play timer. A
+     * user's arrow or dot tap is [USER], even though your code scrolls the pager. Sent as
      * `slide_auto_swipe`.
      */
     AUTOMATIC
