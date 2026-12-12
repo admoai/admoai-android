@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0](https://github.com/admoai/admoai-android/compare/v1.11.0...v1.12.0) (2026-12-12)
+
+
+### Added
+
+* **interactive:** a general form entry point opens surveys on the existing controller ([#188](https://github.com/admoai/admoai-android/issues/188)) ([1f18f6c](https://github.com/admoai/admoai-android/commit/1f18f6cf40221668abb00c5aec08afd1f56236b1))
+* **interactive:** a survey reports each step reached once, and recovers like a lead form ([#190](https://github.com/admoai/admoai-android/issues/190)) ([001490a](https://github.com/admoai/admoai-android/commit/001490aa99c9e9f28fbf21ca1dadc6a0ff15ec43))
+* **interactive:** an app declares Preference Collector surveys and reads a survey creative ([#186](https://github.com/admoai/admoai-android/issues/186)) ([4a63cc6](https://github.com/admoai/admoai-android/commit/4a63cc6bcb78f67d0b0538a26fc68af02330b83d))
+* trackSlideChange reports a carousel move as the user's or automatic ([593401e](https://github.com/admoai/admoai-android/commit/593401e33336077fce05634c29d8f9d649962dbd))
+
+
+### Documentation
+
+* **readme:** a how-to for Preference Collector surveys, compiled with the previous release's listing ([#192](https://github.com/admoai/admoai-android/issues/192)) ([8871f49](https://github.com/admoai/admoai-android/commit/8871f492a345c8851e57ef50a37b4879f52344e7))
+* **readme:** a survey page that answers a 4xx other than 408 or 429 is not retryable ([#195](https://github.com/admoai/admoai-android/issues/195)) ([6a35d35](https://github.com/admoai/admoai-android/commit/6a35d35180fb31ca7ea0988bde9527b92a8ed150))
+
 ## [1.11.0](https://github.com/admoai/admoai-android/compare/v1.10.0...v1.11.0) (2026-12-07)
 
 
