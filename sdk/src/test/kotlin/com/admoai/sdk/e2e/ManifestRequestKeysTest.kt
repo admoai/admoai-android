@@ -355,9 +355,9 @@ class ManifestRequestKeysTest {
     }
 
     @Test
-    fun `schemaVersion 6 to 11 are accepted, 12 and an absent one are refused`() {
-        for (good in 6..11) checkSchemaVersion(good)
-        for (bad in listOf(5, 12, null)) {
+    fun `schemaVersion 6 to 12 are accepted, 13 and an absent one are refused`() {
+        for (good in 6..12) checkSchemaVersion(good)
+        for (bad in listOf(5, 13, null)) {
             try {
                 checkSchemaVersion(bad)
                 throw AssertionError("schemaVersion $bad must be refused")

@@ -1,6 +1,7 @@
 package com.admoai.sdk
 
 import com.admoai.sdk.model.response.Creative
+import com.admoai.sdk.model.response.SlideChange
 import com.admoai.sdk.model.response.slides
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -260,6 +261,12 @@ internal sealed interface SlideStep {
     /** `slideClick: n` -> `trackSlideClick` on the 1-based slide [position]. */
     data class SlideClick(val position: Int) : SlideStep
 
+    /**
+     * `slideChange: {slide: n, change: "user"|"automatic"}` -> `trackSlideChange` on the 1-based
+     * slide [position] (schemaVersion 12).
+     */
+    data class Change(val position: Int, val change: SlideChange) : SlideStep
+
     /** `fireClick: null` -> the default creative click; `fireClick: "key"` -> that click key. */
     data class FireClick(val key: String?) : SlideStep
 }
@@ -284,6 +291,8 @@ internal fun parseSlideStep(id: String, step: JsonObject): SlideStep {
 
         step.containsKey("slideClick") -> SlideStep.SlideClick(position("slideClick"))
 
+        step.containsKey("slideChange") -> parseSlideChange(id, step)
+
         step.containsKey("fireClick") -> when (val v = step.getValue("fireClick")) {
             is JsonNull -> SlideStep.FireClick(null)
 
@@ -294,6 +303,52 @@ internal fun parseSlideStep(id: String, step: JsonObject): SlideStep {
         }
 
         else -> expectationFailure("$id: slideTracking step $step names no known action")
+    }
+}
+
+/** The keys of a `slideChange` step (schemaVersion 12): `{"slide": 2, "change": "user"}`. */
+internal val SLIDE_CHANGE_KEYS = setOf("slide", "change")
+
+/**
+ * Reads a `slideChange` step: `{"slide": <1-based whole number>, "change": "user" | "automatic"}`.
+ * Any other `change`, a missing, non-int or zero `slide`, an extra key, or a value that is not an
+ * object is refused with an [expectationFailure] showing the step: a refusal to judge, never a guess.
+ */
+private fun parseSlideChange(id: String, step: JsonObject): SlideStep {
+    fun refuse(why: String): Nothing = expectationFailure("$id: slideTracking step $step: slideChange $why")
+    val body = step.getValue("slideChange") as? JsonObject ?: refuse("must be an object {slide, change}")
+    body.keys.filter { it !in SLIDE_CHANGE_KEYS }.sorted().firstOrNull()?.let {
+        refuse("names unknown key $it (known: ${SLIDE_CHANGE_KEYS.sorted()})")
+    }
+    val slide = (body["slide"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+    if (slide == null || slide < 1) refuse("slide must be a positive whole number")
+    val change = (body["change"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    return when (change) {
+        "user" -> SlideStep.Change(slide, SlideChange.USER)
+        "automatic" -> SlideStep.Change(slide, SlideChange.AUTOMATIC)
+        else -> refuse("change must be \"user\" or \"automatic\"")
+    }
+}
+
+/** The `view` key a `slideChange` of [change] sends: `slide_swipe` (user) or `slide_auto_swipe`. */
+internal fun swipeKey(change: SlideChange): String =
+    if (change == SlideChange.USER) "slide_swipe" else "slide_auto_swipe"
+
+/**
+ * The beacons ([dispatchedForStep], as descriptions from [describeBeacon]) one `slideChange` step may
+ * own: at most the view of its slide, then at most one swipe view of it whose key matches the change.
+ * Anything else dispatched during the step (another slide, the other kind of swipe, a click, a
+ * duplicate) is a failure, so a wrong-kind swipe is never absorbed by a neighbouring step.
+ */
+internal fun checkSlideChangeStepBeacons(id: String, step: SlideStep.Change, dispatchedForStep: List<String>) {
+    val view = "{slide ${step.position}, view slide_view}"
+    val swipe = "{slide ${step.position}, view ${swipeKey(step.change)}}"
+    val allowed = listOf(listOf(), listOf(view), listOf(swipe), listOf(view, swipe))
+    if (dispatchedForStep !in allowed) {
+        expectationFailure(
+            "$id: a slideChange to slide ${step.position} (${step.change}) owns at most $view then $swipe, " +
+                "got $dispatchedForStep"
+        )
     }
 }
 

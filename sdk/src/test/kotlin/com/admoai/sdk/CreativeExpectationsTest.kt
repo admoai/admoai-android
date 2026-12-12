@@ -1,6 +1,8 @@
 package com.admoai.sdk
 
+import com.admoai.sdk.e2e.SUPPORTED_SCHEMA_VERSIONS
 import com.admoai.sdk.model.response.Creative
+import com.admoai.sdk.model.response.SlideChange
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -103,5 +105,90 @@ class CreativeExpectationsTest {
     fun `an empty or multi-action step is refused`() {
         assertTrue(refusal("{}").contains("exactly one action"))
         assertTrue(refusal("""{"slideView": 1, "slideClick": 1}""").contains("exactly one action"))
+    }
+
+    // ---- schemaVersion 12: the slideChange step ----
+
+    @Test
+    fun `slideChange steps parse`() {
+        assertEquals(
+            SlideStep.Change(2, SlideChange.USER),
+            parseSlideStep("F99", obj("""{"slideChange": {"slide": 2, "change": "user"}}"""))
+        )
+        assertEquals(
+            SlideStep.Change(1, SlideChange.AUTOMATIC),
+            parseSlideStep("F99", obj("""{"slideChange": {"slide": 1, "change": "automatic"}}"""))
+        )
+    }
+
+    @Test
+    fun `a malformed slideChange step is refused with the step shown`() {
+        listOf(
+            """{"slide": 2, "change": "swipe"}""",
+            """{"slide": 2}""",
+            """{"change": "user"}""",
+            """{"slide": "2", "change": "user"}""",
+            """{"slide": 0, "change": "user"}""",
+            """{"slide": 1.5, "change": "user"}""",
+            """{"slide": 2, "change": "user", "extra": 1}""",
+            """{"slide": 2, "change": 1}""",
+            "\"user\"",
+            "null"
+        ).forEach { bad ->
+            val step = """{"slideChange": $bad}"""
+            val message = refusal(step)
+            assertTrue("$step -> $message", message.contains("slideChange") && message.contains("slideTracking step"))
+        }
+        assertTrue(
+            refusal(
+                """{"slideChange": {"slide": 1, "change": "user"}, "slideView": 1}"""
+            ).contains("exactly one action")
+        )
+    }
+
+    @Test
+    fun `a slideChange step owns its view then the swipe of its kind`() {
+        val user = SlideStep.Change(2, SlideChange.USER)
+        val auto = SlideStep.Change(2, SlideChange.AUTOMATIC)
+        val view = "{slide 2, view slide_view}"
+        val swipe = "{slide 2, view slide_swipe}"
+        val autoSwipe = "{slide 2, view slide_auto_swipe}"
+        // Pass paths.
+        checkSlideChangeStepBeacons("F99", user, listOf(view, swipe))
+        checkSlideChangeStepBeacons("F99", user, listOf(swipe))
+        checkSlideChangeStepBeacons("F99", auto, listOf(view, autoSwipe))
+        checkSlideChangeStepBeacons("F99", auto, emptyList())
+        // Fail paths.
+        listOf(
+            user to listOf(view, autoSwipe),
+            auto to listOf(view, swipe),
+            user to listOf(view, swipe, swipe),
+            user to listOf(swipe, view),
+            user to listOf("{slide 1, view slide_view}", swipe),
+            user to listOf(view, "{slide 2, click default}")
+        ).forEach { (step, got) ->
+            try {
+                checkSlideChangeStepBeacons("F99", step, got)
+                fail("$step with $got should fail")
+            } catch (e: AssertionError) {
+                assertTrue(e.message.orEmpty(), e.message.orEmpty().contains("slideChange"))
+            }
+        }
+    }
+
+    @Test
+    fun `a swipe beacon is described by its key and the schema versions include 12`() {
+        val swiped: Creative = json.decodeFromString(
+            """
+            {"contents": [{"key": "slides", "type": "slides", "value": [{"slideId": "slide_1", "position": 1,
+              "contents": [], "tracking": {"views": [{"key": "slide_swipe", "url": "https://t/sw"}]}}]}],
+             "advertiser": {"name": "Acme"}, "tracking": {}}
+            """
+        )
+        assertEquals("{slide 1, view slide_swipe}", describeBeacon("https://t/sw", swiped))
+        assertEquals("slide_swipe", swipeKey(SlideChange.USER))
+        assertEquals("slide_auto_swipe", swipeKey(SlideChange.AUTOMATIC))
+        assertTrue(12 in SUPPORTED_SCHEMA_VERSIONS)
+        assertTrue((6..11).all { it in SUPPORTED_SCHEMA_VERSIONS })
     }
 }

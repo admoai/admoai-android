@@ -206,7 +206,7 @@ Thank you for contributing!
 
 ## README examples compile
 
-The Kotlin blocks of the "Lead Generation forms" guide in `sdk/README.md` are compiled against `:sdk`
+The Kotlin blocks of the "Lead Generation forms", "Preference Collector surveys" and "Carousel" guides in `sdk/README.md` are compiled against `:sdk`
 by the `:readme-snippets` module, in CI and locally:
 
 ```bash
@@ -214,4 +214,5 @@ by the `:readme-snippets` module, in CI and locally:
 ```
 
 A block that starts with `package` is compiled as a whole file; any other block is wrapped; a
-`dependencies { }` block is skipped. If an edit to the guide breaks this task, fix the guide.
+`dependencies { }` block is skipped. Every Kotlin block of the "Carousel" guide must be a whole file
+(`package com.example.carousel`); the task fails otherwise. If an edit to the guide breaks this task, fix the guide.

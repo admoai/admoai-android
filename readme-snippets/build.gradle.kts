@@ -1,6 +1,8 @@
 // Compiles, as written, against the SDK in this repository:
 // - the Kotlin code of the "Lead Generation forms" and "Preference Collector surveys" guides in
 //   sdk/README.md;
+// - the Kotlin code of the "Carousel" guide in sdk/README.md (every block there is a whole file in
+//   package com.example.carousel, so the listing a reader copies is the listing that compiled);
 // - the "Lead Generation forms" helpers with the survey guide's ```diff blocks applied, as a
 //   publisher who follows that guide ends up with;
 // - the "Lead Generation forms" guide of the previous release (readme-snippets/previous/), so code
@@ -102,6 +104,16 @@ val extractReadmeSnippets by tasks.registering {
         // Its whole files are in com.example.surveys already; fragments go under it.
         write(surveyKotlin.map { it.replace("com.example.surveys", "com.example.leadforms") }, "com.example.surveys")
 
+        // The Carousel guide: every Kotlin block is a whole file, so none is silently wrapped as a fragment.
+        val carousel = section(text, "## Carousel", "sdk/README.md")
+        val carouselKotlin = blocks(carousel, "kotlin")
+        check(carouselKotlin.isNotEmpty()) { "the Carousel guide has no Kotlin block" }
+        check(carouselKotlin.all { it.startsWith("package com.example.carousel") }) {
+            "every Kotlin block of the Carousel guide starts with `package com.example.carousel`: a fragment " +
+                "would be wrapped in a function and could hide a listing that does not compile as written"
+        }
+        write(carouselKotlin, "com.example.carousel")
+
         // The survey guide's diffs, applied to the Lead Generation helpers they change.
         val patched = leadKotlin.toMutableList()
         val touched = sortedSetOf<Int>()
@@ -139,6 +151,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.viewpager2:viewpager2:1.1.0")
+    implementation(libs.kotlinx.serialization.json)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.material3)
     implementation(libs.androidx.ui)

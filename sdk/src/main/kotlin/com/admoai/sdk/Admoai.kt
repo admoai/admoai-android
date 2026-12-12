@@ -39,9 +39,12 @@ import com.admoai.sdk.model.response.Creative
 import com.admoai.sdk.model.response.DecisionResponse
 import com.admoai.sdk.model.response.InteractiveExperience
 import com.admoai.sdk.model.response.MatchedPoint
+import com.admoai.sdk.model.response.SLIDE_AUTO_SWIPE_KEY
 import com.admoai.sdk.model.response.SLIDE_DEFAULT_CLICK_KEY
+import com.admoai.sdk.model.response.SLIDE_SWIPE_KEY
 import com.admoai.sdk.model.response.SLIDE_VIEW_KEY
 import com.admoai.sdk.model.response.Slide
+import com.admoai.sdk.model.response.SlideChange
 import com.admoai.sdk.model.response.TrackingDetail
 import com.admoai.sdk.model.response.TrackingInfo
 import com.admoai.sdk.network.AdMoaiApiService
@@ -838,6 +841,40 @@ class Admoai private constructor() {
      * the same once-per-response rule.
      */
     fun trackSlideViews(slides: List<Slide>) = slides.forEach(::trackSlideView)
+
+    /**
+     * Reports that the Carousel **moved to a slide**, and who moved it. Free.
+     *
+     * Call it once each time a different slide settles on screen after the first one, from the
+     * pager's "page changed" callback (not on every scroll frame):
+     *
+     * - [SlideChange.USER]: the user moved it: a drag, a swipe, an arrow or a dot.
+     * - [SlideChange.AUTOMATIC]: your app moved it on its own: an auto-play timer, never a move
+     *   the user asked for with an arrow or a dot.
+     *
+     * It sends the slide's pending `slide_view` first (exactly what [trackSlideView] sends, so
+     * never call both for the same move), then the slide's `slide_swipe` for a user's move or
+     * `slide_auto_swipe` for an automatic one. Each is sent **once per slide per decision
+     * response**: moving back to a slide, or looping through the Carousel again, sends nothing
+     * more. A new response carries new signed URLs and counts again.
+     *
+     * The first slide shown when the Carousel appears is a view, not a move: report it with
+     * [trackSlideView].
+     *
+     * A swipe is never billed and never fires a third-party tracker. A slide served without the
+     * swipe tracker (an older engine) sends its view only; nothing fails.
+     */
+    fun trackSlideChange(slide: Slide, change: SlideChange) {
+        synchronized(slideDispatchLock) {
+            // The view first, under the same lock, so a swipe never reaches the network before the
+            // view of its slide (the same rule a click follows).
+            trackSlideView(slide)
+            val key = if (change == SlideChange.USER) SLIDE_SWIPE_KEY else SLIDE_AUTO_SWIPE_KEY
+            val timing = slide.tracking?.decisionTiming
+            slide.tracking?.views.orEmpty().filter { it.key == key }
+                .forEach { if (slideViewLedger.claim(it.url)) dispatchTracking(it.url, timing) }
+        }
+    }
 
     /**
      * Reports that the user **activated a slide** (`click`). Billable.

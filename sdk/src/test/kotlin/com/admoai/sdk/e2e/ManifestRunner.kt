@@ -11,11 +11,13 @@ import com.admoai.sdk.checkEngineAcceptedEveryBeacon
 import com.admoai.sdk.checkJourneyStageKey
 import com.admoai.sdk.checkLatencyPair
 import com.admoai.sdk.checkMetadata
+import com.admoai.sdk.checkSlideChangeStepBeacons
 import com.admoai.sdk.checkSlides
 import com.admoai.sdk.checkStyleIn
 import com.admoai.sdk.checkTemplateKey
 import com.admoai.sdk.config.DeviceConfig
 import com.admoai.sdk.config.SDKConfig
+import com.admoai.sdk.describeBeacon
 import com.admoai.sdk.exception.AdMoaiConfigurationException
 import com.admoai.sdk.exception.AdMoaiValidationException
 import com.admoai.sdk.expectationFailure
@@ -115,11 +117,11 @@ private fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)
 /**
  * The manifest `schemaVersion`s this runner executes. Version 7 only adds `request.interactiveExperience`,
  * version 8 only adds `expect.creative.interactiveExperience`, version 10 only adds
- * `request.interactiveExperience.supportedTypes` and version 11 only adds the `preference_collector`
- * descriptor type (all executed below); every version-6 scenario is unchanged, so a runner that executes
- * 11 executes every earlier one.
+ * `request.interactiveExperience.supportedTypes`, version 11 only adds the `preference_collector`
+ * descriptor type and version 12 only adds the `slideChange` step of `slideTracking` (all executed
+ * below); every version-6 scenario is unchanged, so a runner that executes 12 executes every earlier one.
  */
-internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11)
+internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11, 12)
 
 /** Refuses a manifest `schemaVersion` this runner does not execute. */
 internal fun checkSchemaVersion(schemaVersion: Int?) {
@@ -127,8 +129,9 @@ internal fun checkSchemaVersion(schemaVersion: Int?) {
         "e2e-scenarios.json is schemaVersion $schemaVersion; this runner knows schemaVersions " +
             "${SUPPORTED_SCHEMA_VERSIONS.sorted()} (7 only adds request.interactiveExperience, 8 only adds " +
             "expect.creative.interactiveExperience, 9 only adds latencyPair and 10 only adds " +
-            "request.interactiveExperience.supportedTypes and 11 only adds the preference_collector descriptor type, " +
-            "so a runner that executes 11 executes 10, 9, 8, 7 and 6); " +
+            "request.interactiveExperience.supportedTypes, 11 only adds the preference_collector descriptor type and " +
+            "12 only adds the slideChange step of slideTracking, " +
+            "so a runner that executes 12 executes 11, 10, 9, 8, 7 and 6); " +
             "fixtureScenarios and their slideTracking run as unit tests in " +
             "FixtureScenariosTest, and a runner must refuse a schemaVersion it does not execute"
     }
@@ -825,7 +828,8 @@ private fun runPinTracking(
 /**
  * A live `slideTracking` replays what a Carousel does with its slides, through the SDK's real
  * helpers, on the creative the engine just served: `slideView: n` -> `trackSlideView`,
- * `slideClick: n` -> `trackSlideClick(slide, creative)` (n is the 1-based position), `fireClick: null`
+ * `slideClick: n` -> `trackSlideClick(slide, creative)` (n is the 1-based position),
+ * `slideChange: {slide: n, change: user|automatic}` -> `trackSlideChange(slide, change)` (schemaVersion 12), `fireClick: null`
  * -> `fireClick(tracking)`. The beacons the SDK handed its network, in dispatch order (read through
  * `Admoai.beaconObserver`, as the fixture scenarios do), are mapped back to the creative's own slide
  * trackers and compared with `expect.beacons`; `engineAcceptsEveryBeacon` is the same check as
@@ -849,6 +853,15 @@ private fun runSlideTracking(id: String, slideTracking: JsonObject, creative: Cr
                 is SlideStep.SlideView -> sdk.trackSlideView(slideAt(action.position))
 
                 is SlideStep.SlideClick -> sdk.trackSlideClick(slideAt(action.position), creative)
+
+                is SlideStep.Change -> {
+                    val before = dispatched.size
+                    sdk.trackSlideChange(slideAt(action.position), action.change)
+                    // The beacons this one step dispatched, described: its view then its matching swipe.
+                    val own = dispatched.toList().drop(before).map(::withoutTimingValues)
+                        .map { describeBeacon(it, creative) ?: "an unknown beacon $it" }
+                    checkSlideChangeStepBeacons(id, action, own)
+                }
 
                 is SlideStep.FireClick ->
                     if (action.key !=
@@ -1007,7 +1020,7 @@ internal val EXECUTED_CREATIVE_KEYS = setOf(
 
 /** A live `slideTracking` takes exactly these keys; `thirdPartyBeacons` is not allowed on it. */
 internal val EXECUTED_SLIDE_TRACKING_EXPECT_KEYS = setOf("beacons", "engineAcceptsEveryBeacon")
-internal val EXECUTED_SLIDE_TRACKING_STEP_KEYS = setOf("slideView", "slideClick", "fireClick")
+internal val EXECUTED_SLIDE_TRACKING_STEP_KEYS = setOf("slideView", "slideClick", "fireClick", "slideChange")
 
 /** Fails when [keys] holds a key this runner does not execute. */
 internal fun refuseUnknownKeys(where: String, keys: Set<String>, executed: Set<String>) {
