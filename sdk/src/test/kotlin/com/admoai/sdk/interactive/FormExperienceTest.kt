@@ -442,25 +442,27 @@ class FormExperienceTest {
             Unit
     }
 
-    private fun surveyController(on: FakeTransport = transport) = LeadFormController(
-        descriptor = FormExperience(
-            type = FormExperienceType.PREFERENCE_COLLECTOR,
-            formId = "form_01KG000000000000000000F101",
-            formInstanceId = LeadFormFixtures.instanceId,
-            preparedVersionId = "form_version_01KG000000000000000000V101",
-            expiresAtEpochMillis = expiry,
-            launchUrl = LeadFormFixtures.LAUNCH_URL,
-            preparationToken = LeadFormFixtures.TOKEN
-        ),
-        presentation = LeadFormPresentation.FULL_SCREEN,
-        host = noHost,
-        transportFactory = { on },
-        clock = { clockNow },
-        channel = LeadFormFixtures.channel,
-        valueProvider = null,
-        fireTracking = { firedUrls += it },
-        scheduler = scheduler
-    )
+    private fun surveyController(on: FakeTransport = transport, registry: LeadFormRegistry? = null) =
+        LeadFormController(
+            descriptor = FormExperience(
+                type = FormExperienceType.PREFERENCE_COLLECTOR,
+                formId = "form_01KG000000000000000000F101",
+                formInstanceId = LeadFormFixtures.instanceId,
+                preparedVersionId = "form_version_01KG000000000000000000V101",
+                expiresAtEpochMillis = expiry,
+                launchUrl = LeadFormFixtures.LAUNCH_URL,
+                preparationToken = LeadFormFixtures.TOKEN
+            ),
+            presentation = LeadFormPresentation.FULL_SCREEN,
+            host = noHost,
+            transportFactory = { on },
+            clock = { clockNow },
+            channel = LeadFormFixtures.channel,
+            valueProvider = null,
+            fireTracking = { firedUrls += it },
+            scheduler = scheduler,
+            registry = registry
+        )
 
     private fun stepUrl(n: Int) = LeadFormFixtures.runtimeFixture("step-event")
         .getValue("payload").jsonObject.getValue("url").jsonPrimitive.content.replace("STEP_1", "STEP_$n")
@@ -750,5 +752,164 @@ class FormExperienceTest {
         other.gone()
         assertEquals(LeadFormState.Failed("renderer_gone", false), shown.state.value)
         assertEquals(1, other.destroyed)
+    }
+
+    // PC-BR-143, 164, 166: the first open must come within the serve deadline; once opened, the same
+    // loaded ad reopens on its session, which only the page and the engine can end.
+
+    private val minute = 60_000L
+
+    private fun prepareFailed(code: String) = LeadFormFixtures.runtimeFixture("prepare-failed").let { base ->
+        JsonObject(
+            base + (
+                "payload" to buildJsonObject {
+                    put("errorCode", code)
+                    put("retryable", false)
+                }
+                )
+        )
+    }.toString()
+
+    @Test
+    fun `a survey opened once reopens from the same creative after the serve deadline`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        visibleSurvey(first)
+        transport.page("step-event")
+        transport.page("event-form-stage-reach")
+        first.dispose()
+
+        // Minute 20 on the device: the serve deadline (here [expiry]) is long gone.
+        clockNow = expiry + 5 * minute
+        val again = FakeTransport()
+        val reopened = surveyController(on = again, registry = forms)
+        forms.register(reopened, forms.currentGeneration(), forms.currentSurveyGeneration())
+        reopened.prepare()
+        assertEquals(LeadFormState.Preparing, reopened.state.value)
+        assertEquals(transport.loads, again.loads)
+        again.page("bridge-ready")
+        again.page("prepared")
+        reopened.open()
+        again.page("activated-preference-collector")
+        reopened.setVisible(true)
+        assertEquals(LeadFormState.Visible, reopened.state.value)
+        // The page restores the saved answers; the SDK never reports the step a second time.
+        again.page("step-event")
+        again.page("event-form-stage-reach")
+        assertEquals(1, firedUrls.size)
+
+        // No clock of the SDK's own ends it: only the engine's answer, through the page, does.
+        scheduler.advance(120 * minute)
+        assertNotEquals(LeadFormState.Expired, reopened.state.value)
+    }
+
+    @Test
+    fun `a reopened survey ends when the page says its session expired`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        activatedSurvey(first)
+        first.dispose()
+
+        clockNow = expiry + 60 * minute
+        val again = FakeTransport()
+        val reopened = surveyController(on = again, registry = forms)
+        forms.register(reopened, forms.currentGeneration(), forms.currentSurveyGeneration())
+        reopened.open()
+        again.page("bridge-ready")
+        again.say(prepareFailed("expired"))
+        assertEquals(LeadFormState.Expired, reopened.state.value)
+    }
+
+    @Test
+    fun `a survey never opened expires at the serve deadline as before`() {
+        val forms = LeadFormRegistry()
+        val prepared = surveyController(registry = forms)
+        forms.register(prepared, forms.currentGeneration(), forms.currentSurveyGeneration())
+        prepared.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        prepared.dispose()
+
+        // Prepared but never opened: a new controller at minute 16 is judged on the serve deadline.
+        clockNow = expiry + minute
+        val again = FakeTransport()
+        val late = surveyController(on = again, registry = forms)
+        forms.register(late, forms.currentGeneration(), forms.currentSurveyGeneration())
+        late.open()
+        assertEquals(LeadFormState.Expired, late.state.value)
+        assertTrue(again.loads.isEmpty())
+    }
+
+    @Test
+    fun `a completed survey reopened shows its completed outcome and is never answered twice`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        visibleSurvey(first)
+        transport.page("submitting")
+        transport.page("submitted-preference-collector")
+        assertTrue(first.state.value is LeadFormState.Submitted)
+        first.dispose()
+
+        clockNow = expiry + 5 * minute
+        val again = FakeTransport()
+        val reopened = surveyController(on = again, registry = forms)
+        forms.register(reopened, forms.currentGeneration(), forms.currentSurveyGeneration())
+        reopened.open()
+        again.page("bridge-ready")
+        again.page("prepared")
+        again.page("activated-preference-collector")
+        reopened.setVisible(true)
+        // The page shows the completed outcome: the form is on screen, with no new response.
+        assertEquals(LeadFormState.Visible, reopened.state.value)
+    }
+
+    @Test
+    fun `turning surveys off or signing out forgets which surveys were opened`() {
+        for (forget in listOf<(LeadFormRegistry) -> Unit>({ it.detachSurveys() }, { it.invalidateAll() })) {
+            clockNow = 0
+            val forms = LeadFormRegistry()
+            val firstOn = FakeTransport()
+            val first = surveyController(on = firstOn, registry = forms)
+            activatedSurvey(first, firstOn)
+            first.dispose()
+            forget(forms)
+            clockNow = expiry + 5 * minute
+            val again = FakeTransport()
+            val late = surveyController(on = again, registry = forms)
+            late.open()
+            assertEquals(LeadFormState.Expired, late.state.value)
+        }
+    }
+
+    @Test
+    fun `a Lead Generation form opened once still expires at its serve deadline`() {
+        val forms = LeadFormRegistry()
+        fun lead(on: FakeTransport) = LeadFormController(
+            descriptor = LeadFormFixtures.descriptor(expires = expiry).formExperience,
+            presentation = LeadFormPresentation.FULL_SCREEN,
+            host = noHost,
+            transportFactory = { on },
+            clock = { clockNow },
+            channel = LeadFormFixtures.channel,
+            valueProvider = null,
+            scheduler = scheduler,
+            registry = forms
+        )
+        val firstOn = FakeTransport()
+        val first = lead(firstOn)
+        first.prepare()
+        firstOn.page("bridge-ready")
+        firstOn.page("prepared")
+        first.open()
+        firstOn.page("activated")
+        first.dispose()
+
+        clockNow = expiry + 5 * minute
+        val again = lead(FakeTransport())
+        again.open()
+        assertEquals(LeadFormState.Expired, again.state.value)
     }
 }
