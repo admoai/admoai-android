@@ -28,24 +28,24 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
      */
     private val openedSurveys = HashSet<String>()
 
-    /** The events each survey instance already reported, shared by every controller on it. */
-    private val surveyEventsFired = HashMap<String, MutableSet<String>>()
-
     /**
-     * The set of events the survey [formInstanceId] already reported: a reopened survey reports a step
-     * or an event once per form instance, as a reloaded one does.
+     * The events each opened survey instance already reported, shared by every controller on it: a
+     * reopened survey reports a step or an event once per form instance, as a reloaded one does. Kept
+     * for opened surveys only, so it grows with what the viewer opened, not with what was served.
      */
-    fun surveyEventsFired(formInstanceId: String): MutableSet<String> = synchronized(controllers) {
-        surveyEventsFired.getOrPut(formInstanceId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
-    }
+    private val surveyEventsFired = HashMap<String, MutableSet<String>>()
 
     /**
      * Records that [controller]'s survey was opened, only while [controller] is still registered:
      * turning surveys off or disposing every form detaches it first, so nothing is recorded for a survey
-     * that was closed that way. Turning Lead Generation off leaves surveys registered.
+     * that was closed that way. Turning Lead Generation off leaves surveys registered. Returns the
+     * survey instance's shared set of reported events, or null when nothing was recorded.
      */
-    fun markSurveyOpened(controller: LeadFormController) = synchronized(controllers) {
-        if (controllers.any { it.get() === controller }) openedSurveys += controller.formInstanceId
+    fun markSurveyOpened(controller: LeadFormController): MutableSet<String>? = synchronized(controllers) {
+        if (controllers.none { it.get() === controller }) return@synchronized null
+        val id = controller.formInstanceId
+        openedSurveys += id
+        surveyEventsFired.getOrPut(id) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
     }
 
     /** True when this SDK instance already opened the survey [formInstanceId]. */

@@ -207,9 +207,7 @@ class LeadFormController internal constructor(
      * per form instance even across reloads.
      */
     private val stepUrls = LinkedHashMap<String, String>()
-    private val fired: MutableSet<String> =
-        registry?.takeIf { descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR }
-            ?.surveyEventsFired(descriptor.formInstanceId) ?: HashSet()
+    private var fired: MutableSet<String> = HashSet()
     private var lookupId = 0
     private var prefillDone = true
     private var cancelLookupTimer: (() -> Unit)? = null
@@ -466,7 +464,7 @@ class LeadFormController internal constructor(
     private fun expired(): Boolean {
         // A survey this SDK already opened reopens on its session: the engine's clock ends it, through
         // the page's `expired` answer, never the serve deadline (PC-BR-164, PC-BR-166).
-        if (reopensSession) return false
+        if (reopensSession()) return false
         val monotonic = descriptor.deadlineElapsedRealtimeMillis
         return if (monotonic != null) elapsedRealtime() >= monotonic else clock() >= descriptor.expiresAtEpochMillis
     }
@@ -890,7 +888,10 @@ class LeadFormController internal constructor(
         // A survey exchanges no prefill: it is ready to show as soon as it is activated. From now on it
         // is opened: a later controller on the same creative reopens it on its session.
         if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) {
-            registry?.markSurveyOpened(this)
+            registry?.markSurveyOpened(this)?.let { shared ->
+                shared.addAll(fired)
+                fired = shared
+            }
             onPrefillApplied()
         } else {
             startPrefill()
@@ -1093,12 +1094,12 @@ class LeadFormController internal constructor(
     }
 
     /**
-     * A survey this SDK instance already opened, through an earlier controller on the same creative:
-     * the serve deadline, which judges only the first open (PC-BR-143), no longer applies.
+     * A survey this SDK instance already opened, through this or another controller on the same
+     * creative: the serve deadline, which judges only the first open (PC-BR-143), no longer applies.
+     * Asked at every check, so a controller created before the first open follows it.
      */
-    private val reopensSession: Boolean =
-        descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR &&
-            registry?.wasSurveyOpened(descriptor.formInstanceId) == true
+    private fun reopensSession(): Boolean = descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR &&
+        registry?.wasSurveyOpened(descriptor.formInstanceId) == true
 
     /** The viewer tapped this form at least once: from then on only [open] judges its deadline. */
     private var tapped = false
@@ -1114,6 +1115,11 @@ class LeadFormController internal constructor(
     private fun watchExpiry() {
         cancelExpiryWatch = null
         if (disposed || ended || tapped) return
+        if (reopensSession()) {
+            // Opened already: only the page's `expired` answer can end it, so there is nothing to watch.
+            stopExpiryWatch()
+            return
+        }
         if (expired()) {
             expire()
             return
