@@ -3986,10 +3986,13 @@ package com.example.surveys
 import com.admoai.sdk.Admoai
 import com.admoai.sdk.config.SDKConfig
 
-/** Surveys only: no value provider, no Lead Generation opt-in. */
-fun declareSurveys(): Boolean {
-    // Surveys are served on API version 2025-11-01 or later only.
+/** Your app's one Admoai.initialize call: surveys are served on API version 2025-11-01 or later only. */
+fun initializeAdmoai() {
     Admoai.initialize(SDKConfig(baseUrl = "https://api.admoai.com", apiVersion = "2025-11-01"))
+}
+
+/** Surveys only: no value provider, no Lead Generation opt-in. Call it after Admoai.initialize, once. */
+fun declareSurveys(): Boolean {
     val sdk = Admoai.getInstance()
     sdk.enablePreferenceCollector()
     // False on a device that cannot host the form: no survey will be served.
@@ -4223,9 +4226,14 @@ class SurveyAd(
     private fun onState(state: LeadFormState) {
         when (state) {
             is LeadFormState.Expired, is LeadFormState.Disposed -> hide()
-            is LeadFormState.Failed -> if (!state.retryable) hide() // else offer Try again: retry()
+            is LeadFormState.Failed -> if (!state.retryable) hide() // else offer your Try again: retry()
             else -> Unit // Submitted: the survey shows its confirmation; the viewer closes it
         }
+    }
+
+    /** Your Try again control, offered while the state is a retryable Failed. A tap on the creative also retries. */
+    fun retry() {
+        controller?.retry()
     }
 
     /** Closes the survey and stops showing the creative; request a new ad for this slot. */
@@ -4328,15 +4336,17 @@ fun isJourneySurvey(creative: Creative): Boolean =
     creative.isJourneyAd() && creative.formExperience?.type == FormExperienceType.PREFERENCE_COLLECTOR
 
 /**
- * The next screen of the viewer's Journey on [placement]. Call it with the same session every time;
- * the stage after a survey comes on the next request, whatever the viewer did with the survey.
+ * The next screen of the viewer's Journey on [placement]. Pass the same [sessionId] every time, and
+ * [journeyOpt] from the viewer's current consent (`null` sends none). The stage after a survey comes on
+ * the next request, whatever the viewer did with the survey.
  */
-suspend fun nextJourneyScreen(placement: String): Creative? {
+suspend fun nextJourneyScreen(placement: String, sessionId: String, journeyOpt: JourneyOpt?): Creative? {
     val sdk = Admoai.getInstance()
-    val request = sdk.createRequestBuilder()
+    val builder = sdk.createRequestBuilder()
         .addPlacement(key = placement)
-        .setJourneyOpt(JourneyOpt.OPT_IN)
-        .build()
+        .setSessionId(sessionId)
+    if (journeyOpt != null) builder.setJourneyOpt(journeyOpt)
+    val request = builder.build()
     return sdk.requestAds(request).first().data?.firstOrNull()?.creatives?.firstOrNull()
 }
 ```
