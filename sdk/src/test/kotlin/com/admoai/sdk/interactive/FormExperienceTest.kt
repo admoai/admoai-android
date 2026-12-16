@@ -873,6 +873,7 @@ class FormExperienceTest {
             val forms = LeadFormRegistry()
             val firstOn = FakeTransport()
             val first = surveyController(on = firstOn, registry = forms)
+            forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
             activatedSurvey(first, firstOn)
             first.dispose()
             forget(forms)
@@ -882,6 +883,47 @@ class FormExperienceTest {
             late.open()
             assertEquals(LeadFormState.Expired, late.state.value)
         }
+    }
+
+    @Test
+    fun `turning Lead Generation off keeps a live survey reopenable`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        first.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        // Lead Generation turned off while the survey loads: the survey stays, and is opened after it.
+        forms.invalidateWhere { it.formType == FormExperienceType.LEAD_GENERATION }
+        first.open()
+        transport.page("activated-preference-collector")
+        first.dispose()
+
+        clockNow = expiry + 5 * minute
+        val again = FakeTransport()
+        val reopened = surveyController(on = again, registry = forms)
+        reopened.open()
+        assertEquals(LeadFormState.Preparing, reopened.state.value)
+    }
+
+    @Test
+    fun `a survey opened after it was detached is not remembered as opened`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        first.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        // Surveys turned off: the controller is detached; its disposal is still on its way.
+        forms.detachSurveys()
+        first.open()
+        transport.page("activated-preference-collector")
+
+        clockNow = expiry + 5 * minute
+        val again = FakeTransport()
+        val late = surveyController(on = again, registry = forms)
+        late.open()
+        assertEquals(LeadFormState.Expired, late.state.value)
     }
 
     @Test

@@ -890,7 +890,7 @@ class LeadFormController internal constructor(
         // A survey exchanges no prefill: it is ready to show as soon as it is activated. From now on it
         // is opened: a later controller on the same creative reopens it on its session.
         if (descriptor.type == FormExperienceType.PREFERENCE_COLLECTOR) {
-            if (!stale()) registry?.markSurveyOpened(descriptor.formInstanceId)
+            registry?.markSurveyOpened(this)
             onPrefillApplied()
         } else {
             startPrefill()

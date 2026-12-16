@@ -39,8 +39,14 @@ internal class LeadFormRegistry(private val contract: BridgeContract = BridgeCon
         surveyEventsFired.getOrPut(formInstanceId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
     }
 
-    /** Records that the survey [formInstanceId] was opened. */
-    fun markSurveyOpened(formInstanceId: String) = synchronized(controllers) { openedSurveys += formInstanceId }
+    /**
+     * Records that [controller]'s survey was opened, only while [controller] is still registered:
+     * turning surveys off or disposing every form detaches it first, so nothing is recorded for a survey
+     * that was closed that way. Turning Lead Generation off leaves surveys registered.
+     */
+    fun markSurveyOpened(controller: LeadFormController) = synchronized(controllers) {
+        if (controllers.any { it.get() === controller }) openedSurveys += controller.formInstanceId
+    }
 
     /** True when this SDK instance already opened the survey [formInstanceId]. */
     fun wasSurveyOpened(formInstanceId: String): Boolean = synchronized(controllers) { formInstanceId in openedSurveys }
