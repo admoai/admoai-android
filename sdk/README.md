@@ -3726,8 +3726,10 @@ Every way a form closes:
 | The signed-in user changed (`setUserConfig` with another id, `clearUserConfig`), `disableInteractiveExperiences()`, `disposeAllLeadForms()`, `Admoai.initialize` again | SDK | The state becomes `Disposed`; **no callback** | Hide the creative and the form |
 | Failure that cannot be retried, or expiry | SDK | `Failed(retryable = false)` or `Expired` | Hide the creative |
 
-After a close, **hide the creative or request a new ad**. Do not leave the old creative tappable:
-its form is gone, and a tap would fire a click that opens nothing.
+After any close of a Lead Generation form, **hide the creative or request a new ad**. Do not leave
+the old creative tappable: its form instance has ended, and a tap would fire a click that opens
+nothing. A survey is the exception: a survey that was opened can be reopened from the same loaded ad,
+see [Expiry and recovery](#expiry-and-recovery).
 
 If your app does not use `UserConfig`, call `Admoai.getInstance().disposeAllLeadForms()` on
 sign-out and on account switch.
@@ -4092,8 +4094,9 @@ With these three changes, the Quick start's form screens open surveys unchanged:
 `bindFullScreenLeadCreative` and `LeadFormActivity` (full screen), or 4b's inline card. Use them as
 they are rather than a screen of your own: they already keep the form across a rotation and close
 it when the screen goes for good, report the form hidden in `onStop`, offer Try again (`retry()`)
-after a failure that allows it, and never open a closed form again from the same creative
-(`LeadForms` remembers each creative it opened).
+after a failure that allows it, and hide the creative after a close (`LeadForms` remembers each
+creative it opened). A survey may also stay on screen after a close: to let the viewer reopen it from
+the same ad, create a new controller on the next tap, as the standalone helper below does.
 
 What is survey-specific is the receipt. Read it from the state, for example to log it:
 
@@ -4124,7 +4127,7 @@ A survey-only app that does not use the Lead Generation Quick start can start fr
 covers one survey creative on one Activity, shown full screen, with every outcome:
 
 - **Completed:** `Submitted` is shown by the form itself; the viewer closes it.
-- **Closed:** `onRequestClose`, then the creative is hidden.
+- **Closed:** `onRequestClose`; the creative stays, and the next tap reopens the survey with a new controller, on its saved answers (see [Expiry and recovery](#expiry-and-recovery)).
 - **Expired, or failed for good:** the creative is hidden.
 - **Retryable failure:** your Try again calls `retry()`.
 - **Website button:** `onOpenExternalLink` opens the link.
@@ -4152,6 +4155,7 @@ import com.admoai.sdk.interactive.LeadFormLinkPurpose
 import com.admoai.sdk.interactive.LeadFormPresentation
 import com.admoai.sdk.interactive.LeadFormState
 import com.admoai.sdk.model.response.Creative
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -4170,55 +4174,65 @@ class SurveyAd(
 ) : LeadFormHost {
     private val sdk = Admoai.getInstance()
     private var controller: LeadFormController? = null
+    private var watching: Job? = null
     private var clicked = false
 
     // System back while the survey is shown: the survey goes back one step, or the press closes it.
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            if (controller?.handleBack() != true) hide()
+            if (controller?.handleBack() != true) close()
         }
     }
 
     /** Call it when the creative is on screen. False: do not show this creative. */
     fun bind(): Boolean {
         if (creative.formExperience?.type != FormExperienceType.PREFERENCE_COLLECTOR) return false
-        val c = sdk.createFormController(activity, creative, LeadFormPresentation.FULL_SCREEN, this) ?: return false
-        controller = c
+        val c = newController() ?: return false
         sdk.fireImpression(creative.tracking)
         c.prepare() // optional: the tap then opens it at once
         creativeView.setOnClickListener { tap() }
         tryAgain.setOnClickListener { retry() }
         activity.onBackPressedDispatcher.addCallback(activity, back)
-        activity.lifecycleScope.launch {
-            activity.repeatOnLifecycle(Lifecycle.State.STARTED) { c.state.collect(::onState) }
-        }
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                if (formFrame.visibility == View.VISIBLE) c.setVisible(true)
+                if (formFrame.visibility == View.VISIBLE) controller?.setVisible(true)
             }
 
-            override fun onStop(owner: LifecycleOwner) = c.setVisible(false)
+            override fun onStop(owner: LifecycleOwner) {
+                controller?.setVisible(false)
+            }
 
             override fun onDestroy(owner: LifecycleOwner) {
-                if (c.state.value != LeadFormState.Submitting) c.dispose()
+                controller?.let { if (it.state.value != LeadFormState.Submitting) it.dispose() }
             }
         })
         return true
     }
 
+    /** A controller for this creative; after a close, a new one reopens the same survey. */
+    private fun newController(): LeadFormController? {
+        val c = sdk.createFormController(activity, creative, LeadFormPresentation.FULL_SCREEN, this) ?: return null
+        controller = c
+        watching = activity.lifecycleScope.launch {
+            activity.repeatOnLifecycle(Lifecycle.State.STARTED) { c.state.collect(::onState) }
+        }
+        return c
+    }
+
     private fun tap() {
-        val c = controller ?: return
+        // The viewer closed the survey before: a new controller reopens it on its saved answers.
+        val c = controller ?: newController() ?: return end()
         c.open() // before the click: a survey that will not open fires none
         val state = c.state.value
         if (state is LeadFormState.Expired || state is LeadFormState.Disposed ||
             (state is LeadFormState.Failed && !state.retryable)
         ) {
-            hide()
+            end()
             return
         }
         if (!clicked) {
             clicked = true
-            sdk.fireClick(creative.tracking)
+            sdk.fireClick(creative.tracking) // once per served creative, also across reopens
         }
         if (formFrame.childCount == 0) formFrame.addView(c.view())
         formFrame.visibility = View.VISIBLE // lay your loading UI and a Close over it until Visible
@@ -4229,8 +4243,8 @@ class SurveyAd(
     private fun onState(state: LeadFormState) {
         tryAgain.visibility = if (state is LeadFormState.Failed && state.retryable) View.VISIBLE else View.GONE
         when (state) {
-            is LeadFormState.Expired, is LeadFormState.Disposed -> hide()
-            is LeadFormState.Failed -> if (!state.retryable) hide() // retryable: tryAgain is shown
+            is LeadFormState.Expired, is LeadFormState.Disposed -> end()
+            is LeadFormState.Failed -> if (!state.retryable) end() // retryable: tryAgain is shown
             else -> Unit // Submitted: the survey shows its confirmation; the viewer closes it
         }
     }
@@ -4240,20 +4254,28 @@ class SurveyAd(
         controller?.retry()
     }
 
-    /** Closes the survey and stops showing the creative; request a new ad for this slot. */
-    private fun hide() {
-        val c = controller ?: return
-        if (c.state.value == LeadFormState.Submitting) return // never close while sending
+    /** Closes the survey and keeps the creative: the next tap reopens it. False while it is sending. */
+    private fun close(): Boolean {
+        val c = controller ?: return true
+        if (c.state.value == LeadFormState.Submitting) return false // never close while sending
         controller = null
+        watching?.cancel() // its own Disposed is not an end: the creative stays
         c.dispose()
         formFrame.removeAllViews()
         formFrame.visibility = View.GONE
         tryAgain.visibility = View.GONE
-        creativeView.visibility = View.GONE
         back.isEnabled = false
+        return true
     }
 
-    override fun onRequestClose(controller: LeadFormController) = hide()
+    /** The survey can never open again (expired, or failed for good): stop showing the creative. */
+    private fun end() {
+        if (close()) creativeView.visibility = View.GONE
+    }
+
+    override fun onRequestClose(controller: LeadFormController) {
+        close()
+    }
 
     override fun onOpenExternalLink(controller: LeadFormController, purpose: LeadFormLinkPurpose, url: String) =
         openLink(url) // WEBSITE_CTA: the SDK counts the Website click; PRIVACY_POLICY: just open it
@@ -4280,7 +4302,12 @@ never adds the step to it. Never fire a survey's events yourself.
 - **The page answered any other HTTP 4xx** (such as 404) before the survey opened: `LeadFormState.Failed("form_not_available", retryable = false)`. Dispose the controller and stop showing the creative; retrying cannot help.
 - **A submission whose answer was lost**: the survey page asks the form service and shows the result; your app only sees `LeadFormState.Submitted` when the response was accepted.
 - **The web content stopped**: `LeadFormState.Failed("renderer_gone")`, retryable before the survey page activated and not after, as in the Lead Generation [error table](#errors). After activation, close it and remove the ad.
-- **Answers are saved step by step** by the survey page, never by your app. A survey the viewer closes halfway does not reopen from the same creative: request a new ad. Your app is not told whether the viewer answered any step: a close looks the same either way, and a partial response is the advertiser's, in their reporting.
+- **Answers are saved step by step** by the survey page, never by your app. Your app is not told whether the viewer answered any step: a close looks the same either way, and a partial response is the advertiser's, in their reporting.
+- **Reopening the same ad.**
+  - A served survey ad can be opened for the first time within 15 minutes of being served.
+  - Once opened, reopening the same loaded ad restores that session's saved answers while the session is valid: 60 minutes from the first open. Reopen it with a new controller from `createFormController` for the same creative, as the controller you disposed cannot open again.
+  - A newly loaded ad starts blank. The earlier answers stay with the advertiser as a partial response.
+  - After the survey was completed, tapping the same ad shows the completed outcome, never a second response.
 
 ### Journey surveys
 
