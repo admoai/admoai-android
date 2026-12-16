@@ -4156,13 +4156,15 @@ import kotlinx.coroutines.launch
 
 /**
  * One survey creative on [activity], full screen. [creativeView] is your rendering of the creative;
- * [formFrame] is an empty full-screen FrameLayout above it, GONE until the tap. [openLink] opens a URL
- * outside the form (a Custom Tab), unchanged.
+ * [formFrame] is an empty full-screen FrameLayout above it, GONE until the tap. [tryAgain] is your
+ * Try again button, laid over the form's area and GONE until a failure that can be retried. [openLink]
+ * opens a URL outside the form (a Custom Tab), unchanged.
  */
 class SurveyAd(
     private val activity: ComponentActivity,
     private val creativeView: View,
     private val formFrame: FrameLayout,
+    private val tryAgain: View,
     private val creative: Creative,
     private val openLink: (url: String) -> Unit,
 ) : LeadFormHost {
@@ -4185,6 +4187,7 @@ class SurveyAd(
         sdk.fireImpression(creative.tracking)
         c.prepare() // optional: the tap then opens it at once
         creativeView.setOnClickListener { tap() }
+        tryAgain.setOnClickListener { retry() }
         activity.onBackPressedDispatcher.addCallback(activity, back)
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.STARTED) { c.state.collect(::onState) }
@@ -4224,14 +4227,15 @@ class SurveyAd(
     }
 
     private fun onState(state: LeadFormState) {
+        tryAgain.visibility = if (state is LeadFormState.Failed && state.retryable) View.VISIBLE else View.GONE
         when (state) {
             is LeadFormState.Expired, is LeadFormState.Disposed -> hide()
-            is LeadFormState.Failed -> if (!state.retryable) hide() // else offer your Try again: retry()
+            is LeadFormState.Failed -> if (!state.retryable) hide() // retryable: tryAgain is shown
             else -> Unit // Submitted: the survey shows its confirmation; the viewer closes it
         }
     }
 
-    /** Your Try again control, offered while the state is a retryable Failed. A tap on the creative also retries. */
+    /** What [tryAgain] does: shows the same survey again. A tap on the creative also retries. */
     fun retry() {
         controller?.retry()
     }
@@ -4244,6 +4248,7 @@ class SurveyAd(
         c.dispose()
         formFrame.removeAllViews()
         formFrame.visibility = View.GONE
+        tryAgain.visibility = View.GONE
         creativeView.visibility = View.GONE
         back.isEnabled = false
     }
