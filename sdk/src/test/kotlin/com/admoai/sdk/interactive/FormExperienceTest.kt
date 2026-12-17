@@ -442,7 +442,12 @@ class FormExperienceTest {
             Unit
     }
 
-    private fun surveyController(on: FakeTransport = transport) = LeadFormController(
+    private fun surveyController(
+        on: FakeTransport = transport,
+        registry: LeadFormRegistry? = null,
+        monotonicDeadline: Long? = null,
+        elapsed: () -> Long = { 0L }
+    ) = LeadFormController(
         descriptor = FormExperience(
             type = FormExperienceType.PREFERENCE_COLLECTOR,
             formId = "form_01KG000000000000000000F101",
@@ -451,7 +456,7 @@ class FormExperienceTest {
             expiresAtEpochMillis = expiry,
             launchUrl = LeadFormFixtures.LAUNCH_URL,
             preparationToken = LeadFormFixtures.TOKEN
-        ),
+        ).also { form -> monotonicDeadline?.let { form.deadlineElapsedRealtimeMillis = it } },
         presentation = LeadFormPresentation.FULL_SCREEN,
         host = noHost,
         transportFactory = { on },
@@ -459,7 +464,9 @@ class FormExperienceTest {
         channel = LeadFormFixtures.channel,
         valueProvider = null,
         fireTracking = { firedUrls += it },
-        scheduler = scheduler
+        scheduler = scheduler,
+        registry = registry,
+        elapsedRealtime = elapsed
     )
 
     private fun stepUrl(n: Int) = LeadFormFixtures.runtimeFixture("step-event")
@@ -750,5 +757,324 @@ class FormExperienceTest {
         other.gone()
         assertEquals(LeadFormState.Failed("renderer_gone", false), shown.state.value)
         assertEquals(1, other.destroyed)
+    }
+
+    // PC-BR-143, 164, 166: the first open must come within the serve deadline; once opened, the same
+    // loaded ad reopens on its session, which only the page and the engine can end.
+
+    private val minute = 60_000L
+
+    private fun prepareFailed(code: String) = LeadFormFixtures.runtimeFixture("prepare-failed").let { base ->
+        JsonObject(
+            base + (
+                "payload" to buildJsonObject {
+                    put("errorCode", code)
+                    put("retryable", false)
+                }
+                )
+        )
+    }.toString()
+
+    @Test
+    fun `a survey opened once reopens from the same creative after the serve deadline`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        visibleSurvey(first)
+        transport.page("step-event")
+        transport.page("event-form-stage-reach")
+        first.dispose()
+
+        // Minute 20 on the device: the serve deadline (here [expiry]) is long gone.
+        clockNow = expiry + 5 * minute
+        val again = FakeTransport()
+        val reopened = surveyController(on = again, registry = forms)
+        forms.register(reopened, forms.currentGeneration(), forms.currentSurveyGeneration())
+        reopened.prepare()
+        assertEquals(LeadFormState.Preparing, reopened.state.value)
+        assertEquals(transport.loads, again.loads)
+        again.page("bridge-ready")
+        again.page("prepared")
+        reopened.open()
+        again.page("activated-preference-collector")
+        reopened.setVisible(true)
+        assertEquals(LeadFormState.Visible, reopened.state.value)
+        // The page restores the saved answers; the SDK never reports the step a second time.
+        again.page("step-event")
+        again.page("event-form-stage-reach")
+        assertEquals(1, firedUrls.size)
+
+        // No clock of the SDK's own ends it: only the engine's answer, through the page, does.
+        scheduler.advance(120 * minute)
+        assertNotEquals(LeadFormState.Expired, reopened.state.value)
+    }
+
+    @Test
+    fun `a reopened survey ends when the page says its session expired`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        activatedSurvey(first)
+        first.dispose()
+
+        clockNow = expiry + 60 * minute
+        val again = FakeTransport()
+        val reopened = surveyController(on = again, registry = forms)
+        forms.register(reopened, forms.currentGeneration(), forms.currentSurveyGeneration())
+        reopened.open()
+        again.page("bridge-ready")
+        again.say(prepareFailed("expired"))
+        assertEquals(LeadFormState.Expired, reopened.state.value)
+    }
+
+    @Test
+    fun `a survey never opened expires at the serve deadline as before`() {
+        val forms = LeadFormRegistry()
+        val prepared = surveyController(registry = forms)
+        forms.register(prepared, forms.currentGeneration(), forms.currentSurveyGeneration())
+        prepared.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        prepared.dispose()
+
+        // Prepared but never opened: a new controller at minute 16 is judged on the serve deadline.
+        clockNow = expiry + minute
+        val again = FakeTransport()
+        val late = surveyController(on = again, registry = forms)
+        forms.register(late, forms.currentGeneration(), forms.currentSurveyGeneration())
+        late.open()
+        assertEquals(LeadFormState.Expired, late.state.value)
+        assertTrue(again.loads.isEmpty())
+    }
+
+    @Test
+    fun `a completed survey reopened shows its completed outcome and is never answered twice`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        visibleSurvey(first)
+        transport.page("submitting")
+        transport.page("submitted-preference-collector")
+        assertTrue(first.state.value is LeadFormState.Submitted)
+        first.dispose()
+
+        clockNow = expiry + 5 * minute
+        val again = FakeTransport()
+        val reopened = surveyController(on = again, registry = forms)
+        forms.register(reopened, forms.currentGeneration(), forms.currentSurveyGeneration())
+        reopened.open()
+        again.page("bridge-ready")
+        again.page("prepared")
+        again.page("activated-preference-collector")
+        reopened.setVisible(true)
+        // The page shows the completed outcome: the form is on screen, with no new response.
+        assertEquals(LeadFormState.Visible, reopened.state.value)
+    }
+
+    @Test
+    fun `turning surveys off or signing out forgets which surveys were opened`() {
+        for (forget in listOf<(LeadFormRegistry) -> Unit>({ it.detachSurveys() }, { it.invalidateAll() })) {
+            clockNow = 0
+            val forms = LeadFormRegistry()
+            val firstOn = FakeTransport()
+            val first = surveyController(on = firstOn, registry = forms)
+            forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+            activatedSurvey(first, firstOn)
+            first.dispose()
+            forget(forms)
+            clockNow = expiry + 5 * minute
+            val again = FakeTransport()
+            val late = surveyController(on = again, registry = forms)
+            late.open()
+            assertEquals(LeadFormState.Expired, late.state.value)
+        }
+    }
+
+    @Test
+    fun `turning Lead Generation off keeps a live survey reopenable`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        first.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        // Lead Generation turned off while the survey loads: the survey stays, and is opened after it.
+        forms.invalidateWhere { it.formType == FormExperienceType.LEAD_GENERATION }
+        first.open()
+        transport.page("activated-preference-collector")
+        first.dispose()
+
+        clockNow = expiry + 5 * minute
+        val again = FakeTransport()
+        val reopened = surveyController(on = again, registry = forms)
+        reopened.open()
+        assertEquals(LeadFormState.Preparing, reopened.state.value)
+    }
+
+    @Test
+    fun `a survey opened after it was detached is not remembered as opened`() {
+        val forms = LeadFormRegistry()
+        val first = surveyController(registry = forms)
+        forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration())
+        first.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        // Surveys turned off: the controller is detached; its disposal is still on its way.
+        forms.detachSurveys()
+        first.open()
+        transport.page("activated-preference-collector")
+
+        clockNow = expiry + 5 * minute
+        val again = FakeTransport()
+        val late = surveyController(on = again, registry = forms)
+        late.open()
+        assertEquals(LeadFormState.Expired, late.state.value)
+    }
+
+    @Test
+    fun `a Lead Generation form opened once still expires at its serve deadline`() {
+        val forms = LeadFormRegistry()
+        fun lead(on: FakeTransport) = LeadFormController(
+            descriptor = LeadFormFixtures.descriptor(expires = expiry).formExperience,
+            presentation = LeadFormPresentation.FULL_SCREEN,
+            host = noHost,
+            transportFactory = { on },
+            clock = { clockNow },
+            channel = LeadFormFixtures.channel,
+            valueProvider = null,
+            scheduler = scheduler,
+            registry = forms
+        )
+        val firstOn = FakeTransport()
+        val first = lead(firstOn)
+        assertTrue(forms.register(first, forms.currentGeneration()))
+        first.prepare()
+        firstOn.page("bridge-ready")
+        firstOn.page("prepared")
+        first.open()
+        firstOn.page("activated")
+        first.dispose()
+
+        clockNow = expiry + 5 * minute
+        val again = lead(FakeTransport())
+        assertTrue(forms.register(again, forms.currentGeneration()))
+        again.open()
+        assertEquals(LeadFormState.Expired, again.state.value)
+    }
+
+    /** Opens a survey on [forms] and disposes it, as a viewer who opened it and closed it. */
+    private fun openedAndClosed(forms: LeadFormRegistry, elapsed: () -> Long = { 0L }, monotonic: Long? = null) {
+        val on = FakeTransport()
+        val first = surveyController(on = on, registry = forms, monotonicDeadline = monotonic, elapsed = elapsed)
+        assertTrue(forms.register(first, forms.currentGeneration(), forms.currentSurveyGeneration()))
+        activatedSurvey(first, on)
+        first.dispose()
+    }
+
+    @Test
+    fun `a reopened survey nobody taps keeps no deadline timer`() {
+        val forms = LeadFormRegistry()
+        openedAndClosed(forms)
+        for (now in listOf(5 * minute, expiry + 5 * minute)) {
+            clockNow = now
+            val before = scheduler.pending
+            val reopened = surveyController(on = FakeTransport(), registry = forms)
+            assertTrue(forms.register(reopened, forms.currentGeneration(), forms.currentSurveyGeneration()))
+            assertEquals(before, scheduler.pending)
+            reopened.dispose()
+        }
+    }
+
+    @Test
+    fun `a controller created before the first open follows it`() {
+        val forms = LeadFormRegistry()
+        // The same creative bound in a second slot before the viewer opened it in the first one.
+        val second = surveyController(on = FakeTransport(), registry = forms)
+        assertTrue(forms.register(second, forms.currentGeneration(), forms.currentSurveyGeneration()))
+        openedAndClosed(forms)
+
+        clockNow = expiry + 5 * minute
+        scheduler.advance(expiry + 5 * minute)
+        assertEquals(LeadFormState.Idle, second.state.value)
+        second.open()
+        assertEquals(LeadFormState.Preparing, second.state.value)
+    }
+
+    @Test
+    fun `the first open is judged on the monotonic deadline, a reopen is not`() {
+        var elapsedNow = 0L
+        val elapsed = { elapsedNow }
+        val forms = LeadFormRegistry()
+        openedAndClosed(forms, elapsed, monotonic = 15 * minute)
+
+        // The device clock says the deadline is far away; the monotonic one says it passed.
+        elapsedNow = 20 * minute
+        val reopened =
+            surveyController(on = FakeTransport(), registry = forms, monotonicDeadline = 15 * minute, elapsed = elapsed)
+        assertTrue(forms.register(reopened, forms.currentGeneration(), forms.currentSurveyGeneration()))
+        reopened.open()
+        assertEquals(LeadFormState.Preparing, reopened.state.value)
+
+        val fresh = LeadFormRegistry()
+        val never =
+            surveyController(on = FakeTransport(), registry = fresh, monotonicDeadline = 15 * minute, elapsed = elapsed)
+        assertTrue(fresh.register(never, fresh.currentGeneration(), fresh.currentSurveyGeneration()))
+        never.open()
+        assertEquals(LeadFormState.Expired, never.state.value)
+    }
+
+    /** A creative on the shared survey instance whose serve deadline passed [ago] milliseconds ago. */
+    private fun servedAgo(ago: Long): Creative {
+        val expires = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            .format(java.util.Date(System.currentTimeMillis() - ago))
+        return decodeSurvey(JsonObject(surveyDescriptor + ("expiresAt" to JsonPrimitive(expires))))
+    }
+
+    /** Through the SDK: opens the survey, closes it, then taps the same ad after its serve deadline. */
+    private fun reopenThroughSdk(sdk: Admoai, between: (Admoai) -> Unit): LeadFormState {
+        val first = sdk.createFormController(
+            context,
+            live(surveyDescriptor),
+            LeadFormPresentation.FULL_SCREEN,
+            formHost
+        )!!
+        first.prepare()
+        transport.page("bridge-ready")
+        transport.page("prepared")
+        first.open()
+        transport.page("activated-preference-collector")
+        first.dispose()
+        between(sdk)
+        scheduler.advance(0)
+        val again = Admoai.getInstance()
+            .createFormController(context, servedAgo(5 * minute), LeadFormPresentation.FULL_SCREEN, formHost)
+            ?: return LeadFormState.Disposed
+        again.open()
+        return again.state.value
+    }
+
+    @Test
+    fun `through the SDK a survey reopens unless surveys were turned off or every form was disposed`() {
+        assertEquals(LeadFormState.Preparing, reopenThroughSdk(sdk(lead = true, surveys = true)) {})
+        assertEquals(
+            LeadFormState.Preparing,
+            reopenThroughSdk(sdk(lead = true, surveys = true)) { it.disableInteractiveExperiences() }
+        )
+        assertEquals(
+            LeadFormState.Expired,
+            reopenThroughSdk(sdk(lead = true, surveys = true)) {
+                it.disablePreferenceCollector()
+                it.enablePreferenceCollector()
+            }
+        )
+        assertEquals(
+            LeadFormState.Expired,
+            reopenThroughSdk(sdk(lead = true, surveys = true)) {
+                it.disposeAllLeadForms()
+            }
+        )
+        // A second initialize disposes every form, as at sign-out (publishers re-initialize at logout).
+        assertEquals(LeadFormState.Expired, reopenThroughSdk(sdk(lead = true, surveys = true)) { sdk(surveys = true) })
     }
 }
