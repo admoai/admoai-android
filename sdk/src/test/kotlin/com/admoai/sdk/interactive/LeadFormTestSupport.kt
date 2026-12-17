@@ -148,6 +148,9 @@ internal class FakeScheduler : LeadFormScheduler {
 
     override fun now(): Long = now
 
+    /** Delayed work still waiting to run. */
+    val pending: Int get() = timers.count { !it.cancelled }
+
     fun advance(ms: Long) {
         now += ms
         val due = timers.filter { !it.cancelled && it.at <= now }.sortedBy { it.at }
