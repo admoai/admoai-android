@@ -4,7 +4,7 @@ import com.admoai.sdk.DecisionTiming
 import com.admoai.sdk.model.response.InteractiveExperience
 
 /**
- * The kind of form a creative opens. An open set: a later SDK may know more types, so compare
+ * The kind of form a creative opens, and the experience types an app declares it can show. An open set: a later SDK may know more types, so compare
  * against the constants and always keep an `else` branch; never switch over it exhaustively.
  *
  * @property wireName The type's name in the decision API
@@ -19,6 +19,12 @@ value class FormExperienceType(val wireName: String) {
 
         /** A Preference Collector survey: the viewer answers questions, step by step. */
         val PREFERENCE_COLLECTOR = FormExperienceType("preference_collector")
+
+        /**
+         * A Save to Wallet ad. Declared by the app like the types above, but never a form: the ad is
+         * an ordinary creative, and the app opens its `destination_url` in the browser.
+         */
+        val SAVE_TO_WALLET = FormExperienceType("save_to_wallet")
     }
 }
 

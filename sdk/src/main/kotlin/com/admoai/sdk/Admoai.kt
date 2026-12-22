@@ -149,6 +149,9 @@ class Admoai private constructor() {
     @Volatile
     private var preferenceCollectorDeclared: Boolean = false
 
+    @Volatile
+    private var saveToWalletDeclared: Boolean = false
+
     /** Test seam: whether this device's WebView can host the Lead Generation form. */
     @VisibleForTesting
     @Volatile
@@ -252,6 +255,31 @@ class Admoai private constructor() {
      */
     val preferenceCollectorEnabled: Boolean
         get() = preferenceCollectorDeclared && canHostLeadForms()
+
+    /**
+     * Declares that this app shows Save to Wallet ads: from now on each decision request says so, and
+     * the app can receive them. The ad is an ordinary creative. On a tap, open its `destination_url`
+     * exactly as received, in the browser, and fire the creative's click. It needs no wallet code, no
+     * permission and no value provider. Independent of [enableInteractiveExperiences] and
+     * [enablePreferenceCollector]: an app receives only the types it declared.
+     *
+     * Save to Wallet ads are served on apiVersion "2025-11-01" only.
+     */
+    fun enableSaveToWallet() {
+        saveToWalletDeclared = true
+    }
+
+    /** Stops declaring Save to Wallet ads: requests no longer ask for them. */
+    fun disableSaveToWallet() {
+        saveToWalletDeclared = false
+    }
+
+    /**
+     * Whether this app's requests declare Save to Wallet ads: it called [enableSaveToWallet] and has
+     * not turned it off since. Any device can show them.
+     */
+    val saveToWalletEnabled: Boolean
+        get() = saveToWalletDeclared
 
     /**
      * Disposes every Lead Generation form this SDK handed out. Apps that do not use [UserConfig] call
@@ -552,6 +580,7 @@ class Admoai private constructor() {
         val interactiveExperience = InteractiveExperienceOptIn.requestExtension(
             leadFormValueProvider,
             preferenceCollectorDeclared,
+            saveToWalletDeclared,
             ::canHostLeadForms
         ) { e ->
             // The exception class only: a message could carry a value the app holds.
@@ -572,6 +601,13 @@ class Admoai private constructor() {
                 log(
                     "Preference Collector surveys are served on apiVersion \"2025-11-01\" only; " +
                         "this request declares surveys but will not be served one.",
+                    LogLevel.WARNING
+                )
+            }
+            if (saveToWalletDeclared) {
+                log(
+                    "Save to Wallet ads are served on apiVersion \"2025-11-01\" only; " +
+                        "this request declares support but will not be served one.",
                     LogLevel.WARNING
                 )
             }
@@ -1039,6 +1075,7 @@ class Admoai private constructor() {
                 instance?.thirdPartyDispatcher?.close()
                 instance?.leadFormValueProvider = null
                 instance?.preferenceCollectorDeclared = false
+                instance?.saveToWalletDeclared = false
                 instance?.secureFormSurfaceAvailable = SecureFormSurface::isAvailable
                 instance?.leadFormTransportFactory = null
                 instance?.leadFormScheduler = null

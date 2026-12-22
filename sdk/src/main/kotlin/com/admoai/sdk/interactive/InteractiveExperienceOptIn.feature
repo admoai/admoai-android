@@ -1,13 +1,14 @@
-Feature: An app declares which forms it opens: Lead Generation with the standard values it holds, Preference Collector surveys, or both
+Feature: An app declares what it can show: Lead Generation with the standard values it holds, Preference Collector surveys, Save to Wallet ads, or any of them
   As a publisher's tech team
-  I want each form type to be declared only when my app explicitly opts in to that type
-  So that an SDK upgrade never serves a form my app cannot show, and no user value leaves the device with the ad request
+  I want each type to be declared only when my app explicitly opts in to that type
+  So that an SDK upgrade never serves an ad my app cannot show, and no user value leaves the device with the ad request
 
   The request declares key names only. Values are asked for later, after the viewer taps and
-  the form's configuration is fixed. Surveys ask the app for no value. Both types are served on
+  the form's configuration is fixed. Surveys and Save to Wallet ask the app for no value. A Save to
+  Wallet ad is an ordinary creative whose link opens in the browser. Every type is served on
   apiVersion "2025-11-01"; "2025-01-01" accepts and ignores the declaration.
   An app that declares Lead Generation only sends exactly what earlier SDK versions sent; once it
-  declares surveys the request lists every type it declared, and only those.
+  declares anything else the request lists every type it declared, and only those.
 
   Scenario: an SDK update alone declares nothing
     Given an app that has not opted in to Lead Generation
@@ -128,3 +129,49 @@ Feature: An app declares which forms it opens: Lead Generation with the standard
     When it declares surveys, it reads that surveys are enabled
     And on a device without a secure form view it reads that surveys are not enabled
     And when it turns surveys off, it reads that surveys are not enabled
+
+  Scenario: an app that declares Save to Wallet only asks for it and no attribute key
+    Given an app that declared Save to Wallet and nothing else
+    When it requests a decision
+    Then the request declares support with an empty key list
+    And it lists the type save_to_wallet only
+
+  Scenario: a device without a secure form view still declares Save to Wallet
+    Given an app that declared Lead Generation, surveys and Save to Wallet on a device whose WebView has no origin-scoped message listener
+    When it requests a decision
+    Then it lists the type save_to_wallet only, with an empty key list
+
+  Scenario: an app that also shows lead forms keeps receiving them
+    Given an app that opted in to Lead Generation with a provider holding email
+    And it declared Save to Wallet
+    When it requests a decision
+    Then the request lists the keys email
+    And it lists the types lead_generation, save_to_wallet in that order
+
+  Scenario: an app that declares everything lists everything
+    Given an app that declared Lead Generation, surveys and Save to Wallet
+    When it requests a decision
+    Then it lists the types lead_generation, preference_collector, save_to_wallet in that order
+
+  Scenario: an app that turns Save to Wallet off stops declaring it
+    Given an app that opted in to Lead Generation, declared Save to Wallet, then turned it off
+    When it requests a decision
+    Then the request body is byte-for-byte the Lead Generation request of earlier SDK versions
+
+  Scenario: an app that declared Save to Wallet on an older API version is warned that it will not serve
+    Given an app that declared Save to Wallet without apiVersion "2025-11-01"
+    When it requests a decision
+    Then a warning says Save to Wallet ads are served on apiVersion "2025-11-01" only
+    And no warning speaks of Lead Generation or surveys
+
+  Scenario: the app can read back whether it declared Save to Wallet
+    Given an app that has not declared Save to Wallet
+    Then it reads that Save to Wallet is not enabled
+    When it declares it, it reads that it is enabled, also on a device without a secure form view
+    And when it turns it off, it reads that it is not enabled
+
+  Scenario: the link of a Save to Wallet ad reaches the app whole
+    Given a decision with a Save to Wallet creative whose link has a part after "#"
+    When the app reads the creative
+    Then the link is the one the engine sent, including that part
+    And the creative carries no form

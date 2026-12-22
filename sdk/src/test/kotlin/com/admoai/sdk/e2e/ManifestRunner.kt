@@ -413,7 +413,7 @@ internal val EXECUTED_DEVICE_KEYS = setOf("carrier", "category")
 internal val EXECUTED_INTERACTIVE_EXPERIENCE_KEYS = setOf("supported", "availableAttributeKeys", "supportedTypes")
 
 /** The experience types a manifest may declare (closed list, schemaVersion 10), in the order the SDK sends them. */
-internal val DECLARABLE_EXPERIENCE_TYPES = listOf("lead_generation", "preference_collector")
+internal val DECLARABLE_EXPERIENCE_TYPES = listOf("lead_generation", "preference_collector", "save_to_wallet")
 
 /** What the SDK's own wire encoding does with a request (same settings as the SDK's API service). */
 private val wireJson = Json {
@@ -460,7 +460,7 @@ internal fun applyInteractiveExperience(id: String, element: JsonElement?) {
         keys.isEmpty() || "lead_generation" in types,
         "$id request.interactiveExperience.availableAttributeKeys needs lead_generation among supportedTypes"
     )
-    // Not declaring support: the app never calls enableInteractiveExperiences nor enablePreferenceCollector.
+    // Not declaring support: the app never calls enableInteractiveExperiences nor its siblings.
     if (supported!!.booleanOrNull == false) {
         expect(
             ie["supportedTypes"] == null,
@@ -471,6 +471,7 @@ internal fun applyInteractiveExperience(id: String, element: JsonElement?) {
     val sdk = Admoai.getInstance()
     sdk.secureFormSurfaceAvailable = { true }
     if ("preference_collector" in types) sdk.enablePreferenceCollector()
+    if ("save_to_wallet" in types) sdk.enableSaveToWallet()
     if ("lead_generation" !in types) return
     sdk.enableInteractiveExperiences(object : LeadFormValueProvider {
         override fun availableKeys(): Set<StandardAttributeKey> = keys
@@ -486,6 +487,7 @@ internal fun resetInteractiveExperience() {
     val sdk = Admoai.getInstance()
     sdk.disableInteractiveExperiences()
     sdk.disablePreferenceCollector()
+    sdk.disableSaveToWallet()
     sdk.secureFormSurfaceAvailable = SecureFormSurface::isAvailable
 }
 
@@ -532,13 +534,13 @@ internal fun expectInteractiveExperienceOnWire(id: String, element: JsonElement?
         .map { (it as JsonPrimitive).content }.toSet()
     val expected = StandardAttributeKey.entries.map { it.wireName }.filter { it in wanted }
     // Lead Generation alone is sent with no supportedTypes (absent means lead forms only, byte for
-    // byte what earlier SDKs sent); once surveys are declared every declared type is listed.
+    // byte what earlier SDKs sent); once anything else is declared every declared type is listed.
     val types = declaredTypes(id, element)
     val fields = mutableMapOf<String, JsonElement>(
         "supported" to JsonPrimitive(true),
         "availableAttributeKeys" to JsonArray(expected.map(::JsonPrimitive))
     )
-    if ("preference_collector" in types) {
+    if (types != setOf("lead_generation")) {
         fields["supportedTypes"] = JsonArray(DECLARABLE_EXPERIENCE_TYPES.filter { it in types }.map(::JsonPrimitive))
     }
     val want = JsonObject(fields)

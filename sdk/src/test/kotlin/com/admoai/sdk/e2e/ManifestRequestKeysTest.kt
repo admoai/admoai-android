@@ -390,6 +390,17 @@ class ManifestRequestKeysTest {
     }
 
     @Test
+    fun `supportedTypes save_to_wallet alone declares it through the SDK and sends no lead key`() {
+        val ie = parse("""{"supported":true,"availableAttributeKeys":[],"supportedTypes":["save_to_wallet"]}""")
+        try {
+            assertEquals(ie, declares("SW1", ie))
+        } finally {
+            resetInteractiveExperience()
+        }
+        assertFalse(Admoai.getInstance().saveToWalletEnabled)
+    }
+
+    @Test
     fun `supportedTypes with both types opts in to both and lists them in the SDK's order`() {
         val ie = parse(
             """{"supported":true,"availableAttributeKeys":["fullName","email","phone"],""" +
