@@ -118,10 +118,11 @@ private fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)
  * The manifest `schemaVersion`s this runner executes. Version 7 only adds `request.interactiveExperience`,
  * version 8 only adds `expect.creative.interactiveExperience`, version 10 only adds
  * `request.interactiveExperience.supportedTypes`, version 11 only adds the `preference_collector`
- * descriptor type and version 12 only adds the `slideChange` step of `slideTracking` (all executed
- * below); every version-6 scenario is unchanged, so a runner that executes 12 executes every earlier one.
+ * descriptor type, version 12 only adds the `slideChange` step of `slideTracking` and version 13 only adds
+ * the declared type `save_to_wallet` (all executed below); every version-6 scenario is unchanged, so a
+ * runner that executes 13 executes every earlier one.
  */
-internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11, 12)
+internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11, 12, 13)
 
 /** Refuses a manifest `schemaVersion` this runner does not execute. */
 internal fun checkSchemaVersion(schemaVersion: Int?) {
@@ -129,9 +130,9 @@ internal fun checkSchemaVersion(schemaVersion: Int?) {
         "e2e-scenarios.json is schemaVersion $schemaVersion; this runner knows schemaVersions " +
             "${SUPPORTED_SCHEMA_VERSIONS.sorted()} (7 only adds request.interactiveExperience, 8 only adds " +
             "expect.creative.interactiveExperience, 9 only adds latencyPair and 10 only adds " +
-            "request.interactiveExperience.supportedTypes, 11 only adds the preference_collector descriptor type and " +
-            "12 only adds the slideChange step of slideTracking, " +
-            "so a runner that executes 12 executes 11, 10, 9, 8, 7 and 6); " +
+            "request.interactiveExperience.supportedTypes, 11 only adds the preference_collector descriptor type, " +
+            "12 only adds the slideChange step of slideTracking and 13 only adds the declared type save_to_wallet, " +
+            "so a runner that executes 13 executes 12, 11, 10, 9, 8, 7 and 6); " +
             "fixtureScenarios and their slideTracking run as unit tests in " +
             "FixtureScenariosTest, and a runner must refuse a schemaVersion it does not execute"
     }
