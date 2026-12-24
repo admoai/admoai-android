@@ -2733,7 +2733,7 @@ Call `Admoai.getInstance().enableSaveToWallet()` once, after `Admoai.initialize`
 |---|---|---|
 | `image` | image | Yes |
 | `destination_url` | url | Yes |
-| `logo` | image | No |
+| `brand_logo` | image | No |
 | `headline` | text | No |
 | `supporting_text` | text | No |
 | `cta_text` | text | No |
@@ -2824,7 +2824,7 @@ fun SaveToWalletAd(creative: Creative, Picture: @Composable (url: String) -> Uni
         }
     ) {
         Picture(image)
-        creative.text("logo")?.let { Picture(it) }                              // hide when null
+        creative.text("brand_logo")?.let { Picture(it) }                        // hide when null
         creative.text("headline")?.let { Text(it) }
         creative.text("supporting_text")?.let { Text(it) }
         creative.text("cta_text")?.let { Text(it) }
