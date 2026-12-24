@@ -355,9 +355,9 @@ class ManifestRequestKeysTest {
     }
 
     @Test
-    fun `schemaVersion 6 to 12 are accepted, 13 and an absent one are refused`() {
-        for (good in 6..12) checkSchemaVersion(good)
-        for (bad in listOf(5, 13, null)) {
+    fun `schemaVersion 6 to 13 are accepted, 14 and an absent one are refused`() {
+        for (good in 6..13) checkSchemaVersion(good)
+        for (bad in listOf(5, 14, null)) {
             try {
                 checkSchemaVersion(bad)
                 throw AssertionError("schemaVersion $bad must be refused")
@@ -387,6 +387,17 @@ class ManifestRequestKeysTest {
         } finally {
             resetInteractiveExperience()
         }
+    }
+
+    @Test
+    fun `supportedTypes save_to_wallet alone declares it through the SDK and sends no lead key`() {
+        val ie = parse("""{"supported":true,"availableAttributeKeys":[],"supportedTypes":["save_to_wallet"]}""")
+        try {
+            assertEquals(ie, declares("SW1", ie))
+        } finally {
+            resetInteractiveExperience()
+        }
+        assertFalse(Admoai.getInstance().saveToWalletEnabled)
     }
 
     @Test

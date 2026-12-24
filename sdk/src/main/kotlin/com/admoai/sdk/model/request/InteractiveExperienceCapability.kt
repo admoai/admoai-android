@@ -3,13 +3,13 @@ package com.admoai.sdk.model.request
 import kotlinx.serialization.Serializable
 
 /**
- * The forms a decision request declares this app can open. Set by the SDK from the app's opt-ins,
+ * What a decision request declares this app can show beyond an ordinary ad. Set by the SDK from the app's opt-ins,
  * never by hand: whatever a built request carries here is replaced when it is sent.
  *
- * @property supported Whether this app and device can open a form at all
+ * @property supported Whether this app and device can show any of the declared types
  * @property availableAttributeKeys Names of the standard attributes the app holds for Lead
  *   Generation (keys only, never values); empty when the app did not opt in to Lead Generation
- * @property supportedTypes The form types the app declared, by wire name, or null when it declared
+ * @property supportedTypes The types the app declared, by wire name, or null when it declared
  *   Lead Generation only: the request then reads exactly as before Preference Collector
  */
 @Serializable

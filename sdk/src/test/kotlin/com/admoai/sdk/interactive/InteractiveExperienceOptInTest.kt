@@ -5,15 +5,19 @@ import com.admoai.sdk.config.SDKConfig
 import com.admoai.sdk.model.request.DecisionRequest
 import com.admoai.sdk.model.request.DecisionRequestBuilder
 import com.admoai.sdk.model.request.InteractiveExperienceCapability
+import com.admoai.sdk.model.response.Creative
+import com.admoai.sdk.model.response.getContent
 import java.io.File
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -382,6 +386,91 @@ class InteractiveExperienceOptInTest {
         Admoai.getInstance().secureFormSurfaceAvailable = { true }
         Admoai.getInstance().disablePreferenceCollector()
         assertFalse(Admoai.getInstance().preferenceCollectorEnabled)
+    }
+
+    private fun assertDeclaredTypes(keys: String, types: String) {
+        val expected = """{"supported":true,"availableAttributeKeys":[$keys],"supportedTypes":[$types]}"""
+        assertEquals(json.parseToJsonElement(expected), declared())
+    }
+
+    @Test
+    fun `an app that declares Save to Wallet only asks for it and no attribute key`() {
+        Admoai.getInstance().enableSaveToWallet()
+        assertDeclaredTypes("", "\"save_to_wallet\"")
+        assertFalse(Admoai.getInstance().interactiveExperiencesEnabled)
+        assertFalse(Admoai.getInstance().preferenceCollectorEnabled)
+    }
+
+    @Test
+    fun `a device without a secure form view still declares Save to Wallet`() {
+        Admoai.getInstance().secureFormSurfaceAvailable = { false }
+        Admoai.getInstance().enableInteractiveExperiences(provider(StandardAttributeKey.EMAIL))
+        Admoai.getInstance().enablePreferenceCollector()
+        Admoai.getInstance().enableSaveToWallet()
+        assertDeclaredTypes("", "\"save_to_wallet\"")
+    }
+
+    @Test
+    fun `an app that also shows lead forms keeps receiving them`() {
+        Admoai.getInstance().enableSaveToWallet()
+        Admoai.getInstance().enableInteractiveExperiences(provider(StandardAttributeKey.EMAIL))
+        assertDeclaredTypes("\"email\"", "\"lead_generation\",\"save_to_wallet\"")
+    }
+
+    @Test
+    fun `an app that declares everything lists everything`() {
+        Admoai.getInstance().enableSaveToWallet()
+        Admoai.getInstance().enablePreferenceCollector()
+        Admoai.getInstance().enableInteractiveExperiences(provider(StandardAttributeKey.EMAIL))
+        assertDeclaredTypes("\"email\"", "\"lead_generation\",\"preference_collector\",\"save_to_wallet\"")
+    }
+
+    @Test
+    fun `an app that turns Save to Wallet off stops declaring it`() {
+        Admoai.getInstance().enableInteractiveExperiences(
+            provider(StandardAttributeKey.FULL_NAME, StandardAttributeKey.EMAIL, StandardAttributeKey.PHONE)
+        )
+        Admoai.getInstance().enableSaveToWallet()
+        assertTrue(wire().contains("save_to_wallet"))
+        Admoai.getInstance().disableSaveToWallet()
+        assertEquals(fixture("request-supported-with-keys.json")["interactiveExperience"], declared())
+    }
+
+    @Test
+    fun `an app that declared Save to Wallet on an older API version is warned that it will not serve`() {
+        listOf("2025-01-01", null).forEach { version ->
+            Admoai.resetForTesting()
+            init(apiVersion = version)
+            val logs = captureLogs()
+            Admoai.getInstance().enableSaveToWallet()
+            wire()
+            val warnings = logs.filter { it.second == Admoai.LogLevel.WARNING }.map { it.first }
+            assertEquals("one warning for $version: $warnings", 1, warnings.size)
+            assertTrue(warnings.single().startsWith("Save to Wallet ads are served on apiVersion \"2025-11-01\" only"))
+        }
+    }
+
+    @Test
+    fun `the app can read back whether it declared Save to Wallet`() {
+        assertFalse(Admoai.getInstance().saveToWalletEnabled)
+        Admoai.getInstance().enableSaveToWallet()
+        assertTrue(Admoai.getInstance().saveToWalletEnabled)
+        Admoai.getInstance().secureFormSurfaceAvailable = { false }
+        assertTrue(Admoai.getInstance().saveToWalletEnabled)
+        Admoai.getInstance().disableSaveToWallet()
+        assertFalse(Admoai.getInstance().saveToWalletEnabled)
+    }
+
+    @Test
+    fun `the link of a Save to Wallet ad reaches the app whole`() {
+        val link = "https://acme.api.admoai.com/v1/wallet/save#t=ws1.eyJhIjoxfQ.c2ln_-X"
+        val creative = json.decodeFromString<Creative>(
+            """{"contents":[{"key":"destination_url","value":"$link","type":"url"}],"advertiser":{"id":"a"},
+                "tracking":{},"template":{"key":"save_to_wallet","style":"default"}}"""
+        )
+        assertEquals(link, (creative.contents.getContent("destination_url")!!.value as JsonPrimitive).content)
+        assertNull(creative.formExperience)
+        assertNull(creative.interactiveExperience)
     }
 
     private companion object {
