@@ -11,9 +11,11 @@ public final class com/admoai/sdk/Admoai {
 	public final fun createRequestBuilder ()Lcom/admoai/sdk/model/request/DecisionRequestBuilder;
 	public final fun disableInteractiveExperiences ()V
 	public final fun disablePreferenceCollector ()V
+	public final fun disableSaveToWallet ()V
 	public final fun disposeAllLeadForms ()V
 	public final fun enableInteractiveExperiences (Lcom/admoai/sdk/interactive/LeadFormValueProvider;)V
 	public final fun enablePreferenceCollector ()V
+	public final fun enableSaveToWallet ()V
 	public final fun fireAssetTap (Lcom/admoai/sdk/model/response/TrackingInfo;)V
 	public final fun fireClick (Lcom/admoai/sdk/model/response/TrackingInfo;Ljava/lang/String;)V
 	public static synthetic fun fireClick$default (Lcom/admoai/sdk/Admoai;Lcom/admoai/sdk/model/response/TrackingInfo;Ljava/lang/String;ILjava/lang/Object;)V
@@ -31,6 +33,7 @@ public final class com/admoai/sdk/Admoai {
 	public static final fun getInstance ()Lcom/admoai/sdk/Admoai;
 	public final fun getInteractiveExperiencesEnabled ()Z
 	public final fun getPreferenceCollectorEnabled ()Z
+	public final fun getSaveToWalletEnabled ()Z
 	public final fun getSessionId ()Ljava/lang/String;
 	public final fun getUserConfig ()Lcom/admoai/sdk/config/UserConfig;
 	public static final fun initialize (Lcom/admoai/sdk/config/SDKConfig;)V
@@ -340,6 +343,7 @@ public final class com/admoai/sdk/interactive/FormExperienceType {
 public final class com/admoai/sdk/interactive/FormExperienceType$Companion {
 	public final fun getLEAD_GENERATION-eYSqn-4 ()Ljava/lang/String;
 	public final fun getPREFERENCE_COLLECTOR-eYSqn-4 ()Ljava/lang/String;
+	public final fun getSAVE_TO_WALLET-eYSqn-4 ()Ljava/lang/String;
 }
 
 public final class com/admoai/sdk/interactive/LeadFormController {

@@ -3,6 +3,7 @@
 //   sdk/README.md;
 // - the Kotlin code of the "Carousel" guide in sdk/README.md (every block there is a whole file in
 //   package com.example.carousel, so the listing a reader copies is the listing that compiled);
+// - the Kotlin code of the "Save to Wallet" guide in sdk/README.md, whole files too;
 // - the "Lead Generation forms" helpers with the survey guide's ```diff blocks applied, as a
 //   publisher who follows that guide ends up with;
 // - the "Lead Generation forms" guide of the previous release (readme-snippets/previous/), so code
@@ -113,6 +114,12 @@ val extractReadmeSnippets by tasks.registering {
                 "would be wrapped in a function and could hide a listing that does not compile as written"
         }
         write(carouselKotlin, "com.example.carousel")
+
+        val walletKotlin = blocks(section(text, "## Save to Wallet", "sdk/README.md"), "kotlin")
+        check(walletKotlin.isNotEmpty() && walletKotlin.all { it.startsWith("package com.example.wallet") }) {
+            "the Save to Wallet guide has Kotlin blocks, and each starts with `package com.example.wallet`"
+        }
+        write(walletKotlin, "com.example.wallet")
 
         // The survey guide's diffs, applied to the Lead Generation helpers they change.
         val patched = leadKotlin.toMutableList()

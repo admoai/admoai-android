@@ -7,7 +7,7 @@ The Admoai Android SDK is a lightweight wrapper around the Decision Engine API, 
 - **Native Ads** – Multiple template types (wide, image+text, text-only), plus the standard
   [Carousel](#carousel) and [Branded Assets](#branded-assets) formats
 - **Admoai standard formats** – Native Display, Carousel, Tap-to-expand, Branded Assets, Standard Video,
-  Sponsored Pin Locations and Lead Generation, plus templates based on a standard. Read
+  Sponsored Pin Locations, Lead Generation and Save to Wallet, plus templates based on a standard. Read
   [Admoai standard formats](#admoai-standard-formats): the SDK draws none of them, and only a Lead
   Generation form reports its own events
 - **Video Ads** – JSON, VAST Tag, and VAST XML delivery methods
@@ -24,6 +24,8 @@ The Admoai Android SDK is a lightweight wrapper around the Decision Engine API, 
   on the same controller as Lead Generation forms. Read
   [Preference Collector surveys](#preference-collector-surveys): declare surveys and use API version
   `2025-11-01`
+- **Save to Wallet** – A native creative whose tap leads to a pass for the viewer's phone wallet, with no
+  wallet code in your app. Read [Save to Wallet](#save-to-wallet): declare it first
 - **Audience Signals** – Send eight Standard audience keys, plus your own segment codes, that advertisers
   can target the same way across publishers. Read [Audience Signals](#audience-signals): you compute
   the values, the SDK only sends them
@@ -1676,7 +1678,7 @@ level and are not duplicated per pin.
 
 ## Admoai standard formats
 
-Admoai defines seven standard ad formats. Each has a fixed set of content keys and a fixed set of
+Admoai defines eight standard ad formats. Each has a fixed set of content keys and a fixed set of
 tracking events. The decision response tells your app what to show; your app draws it and reports
 what the user did. **The SDK draws none of them**: it decodes the response and gives you the
 tracking helpers.
@@ -1690,6 +1692,7 @@ tracking helpers.
 | Standard Video | `standard_video` | A video with a poster image and playback tracking. | [Standard Video](#standard-video) |
 | Sponsored Pin Locations | `sponsored_pin_location` | An advertiser's real places, shown as pins on your map. | [Sponsored Pin Locations](#sponsored-pin-locations) |
 | Lead Generation | `lead_generation` | A creative whose tap opens a form hosted by Admoai, inline or full screen. | [Lead Generation forms](#lead-generation-forms) |
+| Save to Wallet | `save_to_wallet` | A native creative whose tap leads to a pass the viewer can keep in their phone's wallet. Served only after your app declares it. | [Save to Wallet](#save-to-wallet) |
 
 An operator can also create a template **based on** a standard and add fields of their own. See
 [Templates based on a standard](#templates-based-on-a-standard).
@@ -1728,6 +1731,7 @@ when (creative.metadata?.effectiveStandardFormatKey) {
     "standard_video" -> renderStandardVideo(creative)
     "sponsored_pin_location" -> renderPins(creative)
     "lead_generation" -> renderLeadGeneration(creative)   // see Lead Generation forms
+    "save_to_wallet" -> renderSaveToWallet(creative)      // see Save to Wallet
     else -> renderExistingWay(creative)   // absent, or a value this app does not know
 }
 ```
@@ -1778,6 +1782,7 @@ the ad is really on screen.
 | Standard Video | `fireImpression`, `fireVideoEvent`, `fireClick` | a skip event, `fireClick` without a destination |
 | Sponsored Pin Locations | see [Sponsored Pin Locations](#sponsored-pin-locations) | |
 | Lead Generation | `fireImpression`, `fireClick` (once, after `open()`) | `fireClick` for a form that will not open |
+| Save to Wallet | `fireImpression`, `fireClick` | anything about the pass itself: Admoai counts the saves |
 
 The SDK fires nothing on its own, with one exception: a Lead Generation form reports its own form
 events (see [Request to tracking](#request-to-tracking)).
@@ -2699,6 +2704,139 @@ fun StandardVideo(creative: Creative) {
     }
 }
 ```
+
+---
+
+## Save to Wallet
+
+A Save to Wallet ad is an ordinary native creative whose tap leads to a pass, such as a voucher, that
+the viewer can keep in the wallet of their phone. The format key is `save_to_wallet`. It needs
+`apiVersion = "2025-11-01"`, and your app must declare that it shows these ads.
+
+**There is no wallet code in the SDK or in your app**: no wallet library and no permission. Your app
+draws the creative and opens one link in the browser. Admoai prepares the pass, and counts who saved
+it: your app reports nothing about it.
+
+### Step 1: declare it
+
+Call `Admoai.getInstance().enableSaveToWallet()` once, after `Admoai.initialize`.
+
+- Without the declaration, this app is never served a Save to Wallet ad; the placement's other ads
+  serve as usual. Updating the SDK alone never declares it.
+- `saveToWalletEnabled` reads it back, and `disableSaveToWallet()` withdraws it.
+- It is separate from the Lead Generation and survey declarations. Declare any of them, or all.
+- The request then lists `save_to_wallet` in `interactiveExperience.supportedTypes`.
+
+### Step 2: draw the creative
+
+| Key | Type | Always sent |
+|---|---|---|
+| `image` | image | Yes |
+| `destination_url` | url | Yes |
+| `brand_logo` | image | No |
+| `headline` | text | No |
+| `supporting_text` | text | No |
+| `cta_text` | text | No |
+
+`creative.template?.style` is `default`. Hide any element whose key is absent.
+
+### Step 3: open the link in the browser
+
+| Event | When | Call |
+|---|---|---|
+| Impression | The ad is on screen. | `fireImpression(creative.tracking)` |
+| Click | The user taps and the link opens. | `fireClick(creative.tracking)` |
+
+`destination_url` is a private link, made for this viewer and this response:
+
+- **Open it exactly as received, including the part after `#`.** Without that part no pass can be saved.
+- **Open it in the browser** with `Intent.ACTION_VIEW`, never in a `WebView`.
+- **Only when the user taps.** Do not load, preview or check it beforehand.
+- **Do not log it, store it or send it anywhere**, and add nothing to it.
+- **It expires.** Show the creative of a recent response; do not keep one to show another day.
+
+The example loads images with Coil (`io.coil-kt:coil-compose`) through a function you pass, so you can
+use your own image loader.
+
+```kotlin
+package com.example.wallet
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.admoai.sdk.Admoai
+import com.admoai.sdk.model.response.Creative
+import com.admoai.sdk.model.response.getContent
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+/** Once, after `Admoai.initialize`. */
+fun declareSaveToWallet() = Admoai.getInstance().enableSaveToWallet()
+
+private fun Creative.text(key: String): String? =
+    (contents.getContent(key)?.value as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+
+/** Opens the link in the browser. True only when it opened. */
+private fun Context.openInBrowser(link: String): Boolean = try {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE)
+    if (this !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    startActivity(intent)
+    true
+} catch (e: ActivityNotFoundException) {
+    false
+}
+
+/** [Picture] draws an image from its URL, for example with Coil's `AsyncImage`. */
+@Composable
+fun SaveToWalletAd(creative: Creative, Picture: @Composable (url: String) -> Unit) {
+    val sdk = Admoai.getInstance()
+    val context = LocalContext.current
+    val image = creative.text("image") ?: return
+    val link = creative.text("destination_url") ?: return
+
+    // Your visibility rule in a list; here, once per served ad when it is composed.
+    val served = creative.tracking.impressions?.firstOrNull()?.url
+    var reported by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(served) {
+        if (reported != served) {
+            reported = served
+            sdk.fireImpression(creative.tracking)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxWidth().clickable {
+            if (context.openInBrowser(link)) sdk.fireClick(creative.tracking)   // only when it opened
+        }
+    ) {
+        Picture(image)
+        creative.text("brand_logo")?.let { Picture(it) }                        // hide when null
+        creative.text("headline")?.let { Text(it) }
+        creative.text("supporting_text")?.let { Text(it) }
+        creative.text("cta_text")?.let { Text(it) }
+    }
+}
+```
+
+What the viewer sees after the tap: the browser opens a short Admoai page, and then the pass. If the
+pass is no longer available, that page says so. Your app does nothing in either case.
+
+In a [Journey](#journey-ads), this ad is a screen like any other: ask for the next one with the same
+`sessionId` when your activity moves on, whether or not the viewer saved the pass.
 
 ---
 

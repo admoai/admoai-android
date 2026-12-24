@@ -118,10 +118,11 @@ private fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)
  * The manifest `schemaVersion`s this runner executes. Version 7 only adds `request.interactiveExperience`,
  * version 8 only adds `expect.creative.interactiveExperience`, version 10 only adds
  * `request.interactiveExperience.supportedTypes`, version 11 only adds the `preference_collector`
- * descriptor type and version 12 only adds the `slideChange` step of `slideTracking` (all executed
- * below); every version-6 scenario is unchanged, so a runner that executes 12 executes every earlier one.
+ * descriptor type, version 12 only adds the `slideChange` step of `slideTracking` and version 13 only adds
+ * the declared type `save_to_wallet` (all executed below); every version-6 scenario is unchanged, so a
+ * runner that executes 13 executes every earlier one.
  */
-internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11, 12)
+internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11, 12, 13)
 
 /** Refuses a manifest `schemaVersion` this runner does not execute. */
 internal fun checkSchemaVersion(schemaVersion: Int?) {
@@ -129,9 +130,9 @@ internal fun checkSchemaVersion(schemaVersion: Int?) {
         "e2e-scenarios.json is schemaVersion $schemaVersion; this runner knows schemaVersions " +
             "${SUPPORTED_SCHEMA_VERSIONS.sorted()} (7 only adds request.interactiveExperience, 8 only adds " +
             "expect.creative.interactiveExperience, 9 only adds latencyPair and 10 only adds " +
-            "request.interactiveExperience.supportedTypes, 11 only adds the preference_collector descriptor type and " +
-            "12 only adds the slideChange step of slideTracking, " +
-            "so a runner that executes 12 executes 11, 10, 9, 8, 7 and 6); " +
+            "request.interactiveExperience.supportedTypes, 11 only adds the preference_collector descriptor type, " +
+            "12 only adds the slideChange step of slideTracking and 13 only adds the declared type save_to_wallet, " +
+            "so a runner that executes 13 executes 12, 11, 10, 9, 8, 7 and 6); " +
             "fixtureScenarios and their slideTracking run as unit tests in " +
             "FixtureScenariosTest, and a runner must refuse a schemaVersion it does not execute"
     }
@@ -413,7 +414,7 @@ internal val EXECUTED_DEVICE_KEYS = setOf("carrier", "category")
 internal val EXECUTED_INTERACTIVE_EXPERIENCE_KEYS = setOf("supported", "availableAttributeKeys", "supportedTypes")
 
 /** The experience types a manifest may declare (closed list, schemaVersion 10), in the order the SDK sends them. */
-internal val DECLARABLE_EXPERIENCE_TYPES = listOf("lead_generation", "preference_collector")
+internal val DECLARABLE_EXPERIENCE_TYPES = listOf("lead_generation", "preference_collector", "save_to_wallet")
 
 /** What the SDK's own wire encoding does with a request (same settings as the SDK's API service). */
 private val wireJson = Json {
@@ -460,7 +461,7 @@ internal fun applyInteractiveExperience(id: String, element: JsonElement?) {
         keys.isEmpty() || "lead_generation" in types,
         "$id request.interactiveExperience.availableAttributeKeys needs lead_generation among supportedTypes"
     )
-    // Not declaring support: the app never calls enableInteractiveExperiences nor enablePreferenceCollector.
+    // Not declaring support: the app never calls enableInteractiveExperiences nor its siblings.
     if (supported!!.booleanOrNull == false) {
         expect(
             ie["supportedTypes"] == null,
@@ -471,6 +472,7 @@ internal fun applyInteractiveExperience(id: String, element: JsonElement?) {
     val sdk = Admoai.getInstance()
     sdk.secureFormSurfaceAvailable = { true }
     if ("preference_collector" in types) sdk.enablePreferenceCollector()
+    if ("save_to_wallet" in types) sdk.enableSaveToWallet()
     if ("lead_generation" !in types) return
     sdk.enableInteractiveExperiences(object : LeadFormValueProvider {
         override fun availableKeys(): Set<StandardAttributeKey> = keys
@@ -486,6 +488,7 @@ internal fun resetInteractiveExperience() {
     val sdk = Admoai.getInstance()
     sdk.disableInteractiveExperiences()
     sdk.disablePreferenceCollector()
+    sdk.disableSaveToWallet()
     sdk.secureFormSurfaceAvailable = SecureFormSurface::isAvailable
 }
 
@@ -532,13 +535,13 @@ internal fun expectInteractiveExperienceOnWire(id: String, element: JsonElement?
         .map { (it as JsonPrimitive).content }.toSet()
     val expected = StandardAttributeKey.entries.map { it.wireName }.filter { it in wanted }
     // Lead Generation alone is sent with no supportedTypes (absent means lead forms only, byte for
-    // byte what earlier SDKs sent); once surveys are declared every declared type is listed.
+    // byte what earlier SDKs sent); once anything else is declared every declared type is listed.
     val types = declaredTypes(id, element)
     val fields = mutableMapOf<String, JsonElement>(
         "supported" to JsonPrimitive(true),
         "availableAttributeKeys" to JsonArray(expected.map(::JsonPrimitive))
     )
-    if ("preference_collector" in types) {
+    if (types != setOf("lead_generation")) {
         fields["supportedTypes"] = JsonArray(DECLARABLE_EXPERIENCE_TYPES.filter { it in types }.map(::JsonPrimitive))
     }
     val want = JsonObject(fields)
