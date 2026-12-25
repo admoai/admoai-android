@@ -13,7 +13,7 @@ plugins {
     signing
 }
 
-val sdkVersion = "1.12.1" // x-release-please-version
+val sdkVersion = "1.13.0" // x-release-please-version
 val sdkGroupId = "com.admoai"
 val sdkArtifactId = "admoai-android"
 
