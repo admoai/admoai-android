@@ -108,6 +108,13 @@ fun MyAdScreen() {
 }
 ```
 
+## API version
+
+`apiVersion` is optional. From 4 January 2027 an app that sets none is served by `2025-11-01`, the
+engine's new default; setting `"2025-11-01"` keeps the same answers whatever the default is, and
+`"2025-01-01"` keeps working until that version is retired. What changes for an app that sets no
+`apiVersion`, with an example, is in [API version](sdk/README.md#api-version).
+
 ## Journey Ads
 
 Journey Ads are single-brand, multi-stage experiences that follow a user across one activity, sold
@@ -132,8 +139,9 @@ as pins on your map. The advertiser maintains the places in the Ad Manager; your
 where the viewer is looking and how far, and the Decision Engine answers with the nearest of
 that advertiser's pins, each carrying its own image, headline, call to action and destination.
 
-**Sponsored Pin Locations put two obligations on your app.** First, `apiVersion` must be
-`2025-11-01` — without it no pins come back at all, and the response is a perfectly ordinary ad
+**Sponsored Pin Locations put two obligations on your app.** First, the API version must be
+`2025-11-01` (set `apiVersion = "2025-11-01"`, or leave it unset from 4 January 2027) — on `2025-01-01`
+no pins come back at all, and the response is a perfectly ordinary ad
 with no error and no warning. Second, the SDK renders nothing and never infers that a pin was
 seen: which pin became visible, and whether an action was a look or a decision, are yours to
 report. A tap that opens a card is free; a click that opens the shop is billable.
