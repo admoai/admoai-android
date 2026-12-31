@@ -640,14 +640,19 @@ private fun verbatimFireCheck(@Suppress("UNUSED_PARAMETER") h: Harness, fire: (T
     }
 }
 
-/**
+/*
  * §E Frequency-cap new-entry gating — dedicated deterministic fixture (adhub#2361).
  *
  * Every call sends GDPR consent: a user with no consent whose location the engine does not know is
  * never counted, so a capped Journey is not started for them, as for capped classic Ads (adhub#9927).
  * The fixture probes send a fresh user id and consent too: a request with no user id gets no capped Journey.
  */
-private fun DecisionRequestBuilder.capUser(id: String) = setUserId(id).setUserConsent(true)
+
+/** The GDPR consent E1 and E2 send with their own requests, and that a refusal message reports. */
+private const val SCENARIO_GDPR_CONSENT = true
+
+private fun DecisionRequestBuilder.capUser(id: String, gdpr: Boolean = SCENARIO_GDPR_CONSENT) =
+    setUserId(id).setUserConsent(gdpr)
 
 /**
  * What a refused request sent and what came back, warnings included (10019: no user id; 10021:
@@ -656,14 +661,14 @@ private fun DecisionRequestBuilder.capUser(id: String) = setUserId(id).setUserCo
  */
 private fun refusal(response: DecisionResponse, user: String, session: String): String {
     val warnings = response.warnings.orEmpty().joinToString("; ") { "${it.code} ${it.message}" }.ifEmpty { "none" }
-    return "sent user.id $user, consent.gdpr true, session $session on \"$PLACEMENT_FREQ_CAP\"; " +
+    return "sent user.id $user, consent.gdpr $SCENARIO_GDPR_CONSENT, session $session on \"$PLACEMENT_FREQ_CAP\"; " +
         "got no Journey; warnings: $warnings"
 }
 
 private fun groupE(h: Harness) {
     println("§E Frequency-cap new-entry gating")
     h.scenario("E1", "new-entry frequency cap gates deterministically", "115", "118", "P0#7") {
-        requireFixture(PLACEMENT_FREQ_CAP, "adhub#2361") { capUser("e2e-freq-probe-${System.nanoTime()}") }
+        requireFixture(PLACEMENT_FREQ_CAP, "adhub#2361") { capUser("e2e-freq-probe-${System.nanoTime()}", gdpr = true) }
         val user = "e2e-freq-user-${System.nanoTime()}"
         val cap = 2
         repeat(cap) { i ->
@@ -682,7 +687,9 @@ private fun groupE(h: Harness) {
 
     h.scenario("E2", "frequency cap never blocks an already-active instance's continuation", "13") {
         // Gate on the Phase-2 continuation node (adhub#2362); the base freq-cap fixture alone is not enough.
-        requireFixture(PLACEMENT_FREQ_CAP_LATER, "adhub#2362") { capUser("e2e-freq-probe-${System.nanoTime()}") }
+        requireFixture(PLACEMENT_FREQ_CAP_LATER, "adhub#2362") {
+            capUser("e2e-freq-probe-${System.nanoTime()}", gdpr = true)
+        }
         val user = "e2e-freq-cont-${System.nanoTime()}"
         // Exhaust the per-user cap (2) with two fresh sessions.
         val s1 = freshSession("E2-1")
