@@ -270,6 +270,28 @@ class SlideTrackingTest {
     }
 
     @Test
+    fun `a slide with two default clicks sends both but fans out once per tap`() {
+        val slide = """
+            {"slideId": "slide_1", "position": 1, "contents": [],
+             "tracking": {"views": [{"key": "slide_view", "url": "https://t/slide1/view"}],
+                          "clicks": [{"key": "default", "url": "https://t/slide1/click-a"},
+                                     {"key": "default", "url": "https://t/slide1/click-b"}]}}
+        """.trimIndent()
+        val creative = creative(slide)
+        val sdk = sdk()
+        sdk.trackSlideClick(creative.slides[0], creative)
+        settle(3, 2)
+        assertEquals(
+            listOf("https://t/slide1/click-a", "https://t/slide1/click-b", "https://t/slide1/view"),
+            firstPartyArrived.toList().sorted()
+        )
+        assertEquals(
+            listOf("https://agency.example/any", "https://agency.example/default"),
+            thirdPartyArrived.toList().sorted()
+        )
+    }
+
+    @Test
     fun `a slide view never fans out third-party trackers`() {
         val creative = creative(slideJson(1), slideJson(2))
         val sdk = sdk()

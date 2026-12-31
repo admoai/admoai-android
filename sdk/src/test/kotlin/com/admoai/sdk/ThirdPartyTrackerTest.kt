@@ -427,6 +427,53 @@ class ThirdPartyTrackerTest {
     }
 
     @Test
+    fun `D23 click - an any and a specific tracker sharing one URL are one GET per click`() {
+        val engine = newMockEngine()
+        initSdk(engine)
+        val info = trackingInfo(
+            listOf(
+                tracker(id = "tpt_any", eventType = "click", matchType = "any", url = "https://agency.example/same"),
+                tracker(
+                    id = "tpt_spec",
+                    eventType = "click",
+                    matchType = "specific",
+                    eventKey = "cta_tap",
+                    url = "https://agency.example/same"
+                )
+            )
+        )
+        Admoai.getInstance().fireClick(info, key = "cta_tap")
+        awaitFires()
+        assertEquals(1, engine.requestUrls().count { it.contains("agency.example") })
+
+        // Each click is its own invocation, so a second click sends it again.
+        Admoai.getInstance().fireClick(info, key = "cta_tap")
+        awaitFires()
+        assertEquals(2, engine.requestUrls().count { it.contains("agency.example") })
+    }
+
+    @Test
+    fun `B16 specific - a tracker naming a key the creative has no click URL for fires nothing`() {
+        val engine = newMockEngine()
+        initSdk(engine)
+        val info = trackingInfo(
+            listOf(
+                tracker(id = "tpt_any", eventType = "click", matchType = "any", url = "https://agency.example/any"),
+                tracker(
+                    id = "tpt_spec",
+                    eventType = "click",
+                    matchType = "specific",
+                    eventKey = "save_offer",
+                    url = "https://agency.example/spec"
+                )
+            )
+        )
+        Admoai.getInstance().fireClick(info, key = "save_offer")
+        awaitFires()
+        assertEquals(0, engine.requestHistory.size)
+    }
+
+    @Test
     fun `D23 - byte-identical URLs dedupe within one invocation`() {
         val engine = newMockEngine()
         initSdk(engine)
