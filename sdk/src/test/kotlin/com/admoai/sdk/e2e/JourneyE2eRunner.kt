@@ -246,9 +246,10 @@ internal fun DecisionResponse.creativeFor(placement: String): Creative? = adFor(
 private fun DecisionResponse.isNoAdFor(placement: String): Boolean = adFor(placement)?.isNoAd() ?: true
 
 /** Probe a dedicated fixture placement; if it does not serve a Journey, the fixture isn't seeded. */
-internal fun requireFixture(placement: String, seedIssue: String) {
+internal fun requireFixture(placement: String, seedIssue: String, extra: DecisionRequestBuilder.() -> Unit = {}) {
     val serves = try {
-        decideOn(placement, freshSession("probe"), JourneyOpt.OPT_IN).creativeFor(placement)?.isJourneyAd() == true
+        decideOn(placement, freshSession("probe"), JourneyOpt.OPT_IN, extra).creativeFor(placement)?.isJourneyAd() ==
+            true
     } catch (_: AdMoaiNetworkException) {
         false
     }
@@ -639,44 +640,75 @@ private fun verbatimFireCheck(@Suppress("UNUSED_PARAMETER") h: Harness, fire: (T
     }
 }
 
-/** §E Frequency-cap new-entry gating — dedicated deterministic fixture (adhub#2361). */
+/*
+ * §E Frequency-cap new-entry gating — dedicated deterministic fixture (adhub#2361).
+ *
+ * Every call sends GDPR consent: a user with no consent whose location the engine does not know is
+ * never counted, so a capped Journey is not started for them, as for capped classic Ads (adhub#9927).
+ * The fixture probes send a fresh user id and consent too: a request with no user id gets no capped Journey.
+ */
+
+/** The GDPR consent E1 and E2 send with their own requests, and that a refusal message reports. */
+private const val SCENARIO_GDPR_CONSENT = true
+
+private fun DecisionRequestBuilder.capUser(id: String, gdpr: Boolean = SCENARIO_GDPR_CONSENT) =
+    setUserId(id).setUserConsent(gdpr)
+
+/**
+ * What a refused request sent and what came back, warnings included (10019: no user id; 10021:
+ * location unknown, the no-consent case). The probe above has already shown the fixture serves, so a
+ * no-Journey answer here is the engine refusing this request: a FAIL, not a SKIP.
+ */
+private fun refusal(response: DecisionResponse, user: String, session: String): String {
+    val warnings = response.warnings.orEmpty().joinToString("; ") { "${it.code} ${it.message}" }.ifEmpty { "none" }
+    return "sent user.id $user, consent.gdpr $SCENARIO_GDPR_CONSENT, session $session on \"$PLACEMENT_FREQ_CAP\"; " +
+        "got no Journey; warnings: $warnings"
+}
+
 private fun groupE(h: Harness) {
     println("§E Frequency-cap new-entry gating")
     h.scenario("E1", "new-entry frequency cap gates deterministically", "115", "118", "P0#7") {
-        requireFixture(PLACEMENT_FREQ_CAP, "adhub#2361")
+        requireFixture(PLACEMENT_FREQ_CAP, "adhub#2361") { capUser("e2e-freq-probe-${System.nanoTime()}", gdpr = true) }
         val user = "e2e-freq-user-${System.nanoTime()}"
         val cap = 2
         repeat(cap) { i ->
-            val c = decideOn(PLACEMENT_FREQ_CAP, freshSession("E1-$i"), JourneyOpt.OPT_IN) { setUserId(user) }
-                .creativeFor(PLACEMENT_FREQ_CAP)
-            expect(c != null && c.isJourneyAd(), "entry ${i + 1} within cap should start a Journey")
+            val session = freshSession("E1-$i")
+            val response = decideOn(PLACEMENT_FREQ_CAP, session, JourneyOpt.OPT_IN) { capUser(user) }
+            val c = response.creativeFor(PLACEMENT_FREQ_CAP)
+            expect(
+                c != null && c.isJourneyAd(),
+                "entry ${i + 1} within cap should start a Journey: ${refusal(response, user, session)}"
+            )
         }
-        val capped = decideOn(PLACEMENT_FREQ_CAP, freshSession("E1-over"), JourneyOpt.OPT_IN) { setUserId(user) }
+        val capped = decideOn(PLACEMENT_FREQ_CAP, freshSession("E1-over"), JourneyOpt.OPT_IN) { capUser(user) }
             .creativeFor(PLACEMENT_FREQ_CAP)
         expect(capped == null || !capped.isJourneyAd(), "entry ${cap + 1} must be blocked by the frequency cap")
     }
 
     h.scenario("E2", "frequency cap never blocks an already-active instance's continuation", "13") {
         // Gate on the Phase-2 continuation node (adhub#2362); the base freq-cap fixture alone is not enough.
-        requireFixture(PLACEMENT_FREQ_CAP_LATER, "adhub#2362")
+        requireFixture(PLACEMENT_FREQ_CAP_LATER, "adhub#2362") {
+            capUser("e2e-freq-probe-${System.nanoTime()}", gdpr = true)
+        }
         val user = "e2e-freq-cont-${System.nanoTime()}"
         // Exhaust the per-user cap (2) with two fresh sessions.
         val s1 = freshSession("E2-1")
-        val c1 = decideOn(PLACEMENT_FREQ_CAP, s1, JourneyOpt.OPT_IN) { setUserId(user) }.creativeFor(PLACEMENT_FREQ_CAP)
-        expect(c1 != null && c1.isJourneyAd(), "instance 1 starts")
+        val r1 = decideOn(PLACEMENT_FREQ_CAP, s1, JourneyOpt.OPT_IN) { capUser(user) }
+        val c1 = r1.creativeFor(PLACEMENT_FREQ_CAP)
+        expect(c1 != null && c1.isJourneyAd(), "instance 1 starts: ${refusal(r1, user, s1)}")
         val instance1 = c1!!.journeyInstanceId()
         val c2 = decideOn(PLACEMENT_FREQ_CAP, freshSession("E2-2"), JourneyOpt.OPT_IN) {
-            setUserId(user)
+            capUser(user)
         }.creativeFor(PLACEMENT_FREQ_CAP)
         expect(c2 != null && c2.isJourneyAd(), "instance 2 starts (cap = 2)")
         // A 3rd NEW instance is capped...
         val blocked = decideOn(PLACEMENT_FREQ_CAP, freshSession("E2-3"), JourneyOpt.OPT_IN) {
-            setUserId(user)
+            capUser(user)
         }.creativeFor(PLACEMENT_FREQ_CAP)
         expect(blocked == null || !blocked.isJourneyAd(), "a 3rd NEW instance is blocked by the cap")
         // ...but instance 1 CONTINUES on its later node despite the cap being full.
         val cont = decideOn(PLACEMENT_FREQ_CAP_LATER, s1, JourneyOpt.OPT_IN) {
-            setUserId(user)
+            capUser(user)
         }.creativeFor(PLACEMENT_FREQ_CAP_LATER)
         expect(cont != null && cont.isJourneyAd(), "the active instance continues past the cap")
         expect(cont!!.journeyInstanceId() == instance1, "continuation stays on the same (already-active) instance")
