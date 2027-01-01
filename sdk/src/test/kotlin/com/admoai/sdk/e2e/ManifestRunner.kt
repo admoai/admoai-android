@@ -119,10 +119,11 @@ private fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)
  * version 8 only adds `expect.creative.interactiveExperience`, version 10 only adds
  * `request.interactiveExperience.supportedTypes`, version 11 only adds the `preference_collector`
  * descriptor type, version 12 only adds the `slideChange` step of `slideTracking` and version 13 only adds
- * the declared type `save_to_wallet` (all executed below); every version-6 scenario is unchanged, so a
- * runner that executes 13 executes every earlier one.
+ * the declared type `save_to_wallet` and version 14 only adds `request.acceptLanguage` and
+ * `expect.creative.metadata.language` (all executed below); every version-6 scenario is unchanged, so a
+ * runner that executes 14 executes every earlier one.
  */
-internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11, 12, 13)
+internal val SUPPORTED_SCHEMA_VERSIONS = setOf(6, 7, 8, 9, 10, 11, 12, 13, 14)
 
 /** Refuses a manifest `schemaVersion` this runner does not execute. */
 internal fun checkSchemaVersion(schemaVersion: Int?) {
@@ -131,8 +132,9 @@ internal fun checkSchemaVersion(schemaVersion: Int?) {
             "${SUPPORTED_SCHEMA_VERSIONS.sorted()} (7 only adds request.interactiveExperience, 8 only adds " +
             "expect.creative.interactiveExperience, 9 only adds latencyPair and 10 only adds " +
             "request.interactiveExperience.supportedTypes, 11 only adds the preference_collector descriptor type, " +
-            "12 only adds the slideChange step of slideTracking and 13 only adds the declared type save_to_wallet, " +
-            "so a runner that executes 13 executes 12, 11, 10, 9, 8, 7 and 6); " +
+            "12 only adds the slideChange step of slideTracking, 13 only adds the declared type save_to_wallet " +
+            "and 14 only adds request.acceptLanguage and expect.creative.metadata.language, " +
+            "so a runner that executes 14 executes 13, 12, 11, 10, 9, 8, 7 and 6); " +
             "fixtureScenarios and their slideTracking run as unit tests in " +
             "FixtureScenariosTest, and a runner must refuse a schemaVersion it does not execute"
     }
@@ -202,7 +204,12 @@ internal fun manifestGroup(h: Harness, baseUrl: String, defaultVersion: String) 
     }
 }
 
-private fun reconfigure(baseUrl: String, apiVersion: String?, engine: HttpClientEngine = CIO.create()) {
+private fun reconfigure(
+    baseUrl: String,
+    apiVersion: String?,
+    engine: HttpClientEngine = CIO.create(),
+    defaultLanguage: String = SHARED_LANGUAGE
+) {
     // configure() rather than initialize(): it swaps config on the running singleton without
     // resetting session state, which is exactly the distinction Wave 2 introduced.
     runBlocking {
@@ -211,7 +218,7 @@ private fun reconfigure(baseUrl: String, apiVersion: String?, engine: HttpClient
                 baseUrl = baseUrl,
                 apiVersion = apiVersion,
                 enableLogging = false,
-                defaultLanguage = "en",
+                defaultLanguage = defaultLanguage,
                 networkClientEngine = engine
             )
         )
@@ -226,6 +233,7 @@ private fun runManifestScenario(entry: JsonObject, baseUrl: String, defaultVersi
     refuseUnknownKeys("${entry.str("id")} expect", expect.keys, EXECUTED_EXPECT_KEYS)
 
     val version = manifestApiVersion(request.str("apiVersion"), defaultVersion)
+    val language = manifestLanguage(entry.str("id")!!, request["acceptLanguage"])
     val pinTracking = entry["pinTracking"] as? JsonObject
     val slideTracking = entry["slideTracking"] as? JsonObject
     val latencyPair = entry["latencyPair"] as? JsonObject
@@ -243,9 +251,9 @@ private fun runManifestScenario(entry: JsonObject, baseUrl: String, defaultVersi
     if (pinTracking != null || slideTracking != null || latencyPair != null) {
         // The SDK's own transport, recorded: every tracking GET it sends is observed on its way to
         // the real engine, which is the only place "sent once" can be proven.
-        reconfigure(baseUrl, version, BeaconRecorder.engine())
+        reconfigure(baseUrl, version, BeaconRecorder.engine(), language)
     } else {
-        reconfigure(baseUrl, version)
+        reconfigure(baseUrl, version, defaultLanguage = language)
     }
 
     // `request.device` is applied for this scenario only; the previous config is put back in `finally`.
@@ -406,8 +414,32 @@ internal val EXECUTED_REQUEST_KEYS = setOf(
     "journeyOpt",
     "distance",
     "device",
-    "interactiveExperience"
+    "interactiveExperience",
+    "acceptLanguage"
 )
+
+/** The language every request goes out with when its scenario names none (`Accept-Language`). */
+internal const val SHARED_LANGUAGE = "en"
+
+/**
+ * The SDK `defaultLanguage` for a scenario's `request.acceptLanguage` (schemaVersion 14): absent → the
+ * shared language, a language code ("fr", "pt-BR") → that code, set as the SDK's own setting so it goes
+ * out as `Accept-Language` through the SDK. There is no "send none" value: an iOS app that sets no
+ * language sends the system's languages, so that case has no single outcome across the SDKs and lives in
+ * the hand-written suites (adhub#10042). Anything else fails the scenario.
+ */
+internal fun manifestLanguage(id: String, raw: JsonElement?): String {
+    if (raw == null) return SHARED_LANGUAGE
+    val code = (raw as? JsonPrimitive)?.takeIf { it.isString }?.content
+    expect(
+        code != null && LANGUAGE_CODE.matches(code),
+        "$id: request.acceptLanguage must be a language code such as \"fr\" or \"pt-BR\" (got $raw); " +
+            "this runner cannot send a request with no language (adhub#10042)"
+    )
+    return code!!
+}
+
+private val LANGUAGE_CODE = Regex("^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
 
 internal val EXECUTED_CUSTOM_ENTRY_KEYS = setOf("key", "value")
 internal val EXECUTED_DEVICE_KEYS = setOf("carrier", "category")

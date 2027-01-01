@@ -119,6 +119,36 @@ class ManifestRequestKeysTest {
     }
 
     @Test
+    fun `acceptLanguage absent sends the shared language, a code is sent through the SDK's own setting`() {
+        assertTrue("acceptLanguage" in EXECUTED_REQUEST_KEYS)
+        assertEquals("en", manifestLanguage("L0", null))
+        assertEquals("fr", manifestLanguage("L1", JsonPrimitive("fr")))
+        assertEquals("pt-BR", manifestLanguage("L2", JsonPrimitive("pt-BR")))
+
+        Admoai.resetForTesting()
+        Admoai.initialize(
+            SDKConfig(
+                baseUrl = "https://test.admoai.com",
+                defaultLanguage = manifestLanguage("L1", JsonPrimitive("fr")),
+                networkClientEngine = null
+            )
+        )
+        val headers = Admoai.getInstance().getHttpRequestData(
+            DecisionRequestBuilder().addPlacement("home").build()
+        ).headers
+        assertEquals("fr", headers.entries.single { it.key.equals("Accept-Language", ignoreCase = true) }.value)
+    }
+
+    @Test
+    fun `acceptLanguage with no language or not a language code is refused`() {
+        // "omit" (send no language) has no single outcome across the SDKs: iOS sends the system's.
+        assertRunnerRefuses("cannot send a request with no language") { manifestLanguage("L3", JsonPrimitive("omit")) }
+        assertRunnerRefuses("L4: request.acceptLanguage") { manifestLanguage("L4", JsonPrimitive("")) }
+        assertRunnerRefuses("L5: request.acceptLanguage") { manifestLanguage("L5", JsonPrimitive(3)) }
+        assertRunnerRefuses("L6: request.acceptLanguage") { manifestLanguage("L6", JsonPrimitive("fr, en;q=0.5")) }
+    }
+
+    @Test
     fun `a device with carrier and category becomes a DeviceConfig`() {
         val config = deviceConfigFrom("X5", parse("""{"carrier":"Movistar","category":"tablet"}"""))
         assertNotNull(config)
@@ -355,9 +385,9 @@ class ManifestRequestKeysTest {
     }
 
     @Test
-    fun `schemaVersion 6 to 13 are accepted, 14 and an absent one are refused`() {
-        for (good in 6..13) checkSchemaVersion(good)
-        for (bad in listOf(5, 14, null)) {
+    fun `schemaVersion 6 to 14 are accepted, 15 and an absent one are refused`() {
+        for (good in 6..14) checkSchemaVersion(good)
+        for (bad in listOf(5, 15, null)) {
             try {
                 checkSchemaVersion(bad)
                 throw AssertionError("schemaVersion $bad must be refused")

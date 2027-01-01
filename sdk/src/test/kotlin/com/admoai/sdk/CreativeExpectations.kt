@@ -75,9 +75,11 @@ internal fun checkMetadata(label: String, expected: JsonElement?, creative: Crea
 
             "assetContext" -> expectOptional(label, key, metadata?.assetContext, value)
 
+            "language" -> expectOptional(label, key, metadata?.language, value)
+
             else -> expectationFailure(
                 "$label: unknown metadata expect key $key (known: effectiveStandardFormatKey, " +
-                    "effectiveStandardFormatVersion, templateSource, assetContext)"
+                    "effectiveStandardFormatVersion, templateSource, assetContext, language)"
             )
         }
     }

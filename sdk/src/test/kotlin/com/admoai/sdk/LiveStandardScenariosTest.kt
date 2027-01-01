@@ -110,6 +110,15 @@ class LiveStandardScenariosTest {
     }
 
     @Test
+    fun `metadata language reads the served value (schemaVersion 14)`() {
+        val es = creative(metadata = """"language":"es","effectiveStandardFormatKey":"card"""")
+        passes("""{"metadata":{"language":"es"}}""", es)
+        passes("""{"metadata":{"language":"es","effectiveStandardFormatKey":"card"}}""", es)
+        failsWith("metadata.language expected en, got es", """{"metadata":{"language":"en"}}""", es)
+        failsWith("language", """{"metadata":{"language":"es"}}""", creative())
+    }
+
+    @Test
     fun `metadata compares the JSON type, not only the content`() {
         failsWith(
             "effectiveStandardFormatVersion",
