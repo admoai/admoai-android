@@ -1074,6 +1074,8 @@ fun main() {
         groupJ(h)
         groupPhase2(h)
         groupK(h)
+        // An app that sets no language (adhub#10042): the one language case the shared list cannot state.
+        noLanguageGroup(h, baseUrl, version)
         // Shared cross-SDK manifest: normal ads, placement options, video delivery, the error
         // contract and API-version regression. Defined once in e2e-scenarios.json and executed
         // identically by all three SDKs — see ManifestRunner.kt.
